@@ -15,6 +15,7 @@ class TaskStatus(str, Enum):
     FAILED = "failed"
     WAITING_QUOTA = "waiting_quota"
     TESTS_FAILED = "tests_failed"
+    STALLED = "stalled"
 
 
 class CredentialStatus(str, Enum):
@@ -74,6 +75,8 @@ class Task(BaseModel):
     base_branch: str
     pr_url: Optional[str] = None
     result_summary: Optional[str] = None
+    retry_count: int = 0
+    worker_provider: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

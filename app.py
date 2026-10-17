@@ -14,6 +14,7 @@ from api.routes import router as api_router
 from api.dashboard import router as dashboard_router
 from db.connection import init_pool, close_pool
 from core.pm_llm import check_openrouter_health
+from core.task_manager import set_sentinel_status
 
 load_dotenv()
 
@@ -38,7 +39,13 @@ async def app_lifespan(app: FastAPI):
     # Startup health check: Verify configured OpenRouter free models in background
     asyncio.create_task(check_openrouter_health())
 
+    # Start Sentinel Watchdog monitor loop
+    set_sentinel_status(True)
+
     yield
+
+    # Shutdown: stop the Sentinel loop cleanly
+    set_sentinel_status(False)
 
     print("Closing database connection...")
     await close_pool()

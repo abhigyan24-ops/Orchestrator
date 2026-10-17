@@ -71,7 +71,8 @@ async def fetch_dashboard_payload() -> Dict[str, Any]:
         # 1. Fetch all tasks
         task_rows = await conn.fetch("""
             SELECT id, project_id, title, category, status, depends_on, 
-                   assigned_tool, assigned_model, updated_at, pr_url, result_summary
+                   assigned_tool, assigned_model, updated_at, pr_url, result_summary,
+                   retry_count, worker_provider
             FROM tasks
             ORDER BY id ASC
         """)

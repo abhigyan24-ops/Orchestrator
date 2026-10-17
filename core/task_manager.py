@@ -329,7 +329,9 @@ async def update_task_status(
     status: str, 
     assigned_agent: Optional[str] = None,
     result_summary: Optional[str] = None,
-    pr_url: Optional[str] = None
+    pr_url: Optional[str] = None,
+    retry_count: Optional[int] = None,
+    worker_provider: Optional[str] = None
 ):
     """Helper to update a task's status for the Swarm, record outputs, and unblock dependent tasks."""
     async with get_connection() as c:
@@ -339,11 +341,13 @@ async def update_task_status(
                 assigned_tool = COALESCE($2, assigned_tool),
                 result_summary = COALESCE($3, result_summary),
                 pr_url = COALESCE($4, pr_url),
+                retry_count = COALESCE($5, retry_count),
+                worker_provider = COALESCE($6, worker_provider),
                 updated_at = NOW() 
-            WHERE id = $5
+            WHERE id = $7
         """
         status_str = status.value if hasattr(status, 'value') else str(status)
-        await c.execute(query, status_str, assigned_agent, result_summary, pr_url, task_id)
+        await c.execute(query, status_str, assigned_agent, result_summary, pr_url, retry_count, worker_provider, task_id)
             
         if status in (TaskStatus.DONE, "done"):
             await c.execute(
@@ -390,3 +394,52 @@ def get_swarm_status() -> bool:
     return _swarm_running
 
 
+# ---- Sentinel Watchdog Monitor Loop ----
+
+_sentinel_running = False
+_sentinel_task = None
+
+async def _sentinel_monitor_loop():
+    """Background loop that wakes every SENTINEL_POLL_INTERVAL_MINUTES to
+    check for stalled tasks and repeating failure patterns across all projects."""
+    global _sentinel_running
+    from core.sentinel import check_stalled_tasks, detect_repeating_failures
+
+    poll_interval_minutes = int(os.environ.get("SENTINEL_POLL_INTERVAL_MINUTES", "5"))
+    poll_interval_seconds = poll_interval_minutes * 60
+
+    print(f"Sentinel monitor loop started (polling every {poll_interval_minutes}m).")
+    while _sentinel_running:
+        try:
+            # 1. Check for stalled in_progress tasks
+            await check_stalled_tasks()
+
+            # 2. Check for repeating failure patterns per project
+            async with get_connection() as c:
+                project_rows = await c.fetch(
+                    "SELECT DISTINCT project_id FROM tasks"
+                )
+            for row in project_rows:
+                if not _sentinel_running:
+                    break
+                await detect_repeating_failures(row["project_id"])
+
+        except Exception as e:
+            print(f"Sentinel monitor loop exception: {e}")
+
+        await asyncio.sleep(poll_interval_seconds)
+
+
+def set_sentinel_status(enabled: bool):
+    """Start or stop the background Sentinel Watchdog polling loop."""
+    global _sentinel_running, _sentinel_task
+    _sentinel_running = enabled
+    if enabled and (_sentinel_task is None or _sentinel_task.done()):
+        _sentinel_task = asyncio.create_task(_sentinel_monitor_loop())
+        print("Sentinel monitor loop started.")
+    elif not enabled:
+        print("Sentinel monitor loop stopped.")
+
+
+def get_sentinel_status() -> bool:
+    return _sentinel_running

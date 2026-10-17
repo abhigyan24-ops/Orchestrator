@@ -11,6 +11,7 @@ It assigns tasks to the right tool based on capabilities, tracks progress, remem
 - **Quota & Credential Management:** Tracks limits per `(tool, model)` and auto-rotates API keys using Fernet encryption (`quota_tracker.py`, `credential_manager.py`).
 - **Task Pipeline:** Fully asynchronous task assignment with dependency blocking and automatic unblocking (`task_manager.py`).
 - **Live Web Dashboard:** Read-only web dashboard at `/dashboard` displaying real-time task boards (grouped by project and status), tool quota tracking, and recent activity logs with auto-refresh every 5 seconds. Secured via HTTP Basic Auth (`DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`).
+- **Sentinel Watchdog Agent:** Autonomous background monitor that detects stalled tasks, cross-reviews Worker code with a separate LLM, and alerts on systemic failure patterns (`core/sentinel.py`).
 
 
 ## Tech Stack
@@ -42,7 +43,7 @@ It assigns tasks to the right tool based on capabilities, tracks progress, remem
 
 5. **Verify the database schema:**
    ```bash
-   python verify_schema.py
+   python scripts/verify_schema.py
    ```
 
 6. **Run the server:**
@@ -78,6 +79,38 @@ The Orchestrator features an autonomous multi-agent swarm (PM Agent, Worker Agen
 
 ### Multi-Tenant BYOK Forward Compatibility
 - The `api_credentials` table includes a nullable `user_id` column (default `'owner'`) to support future multi-tenant Bring-Your-Own-Key (BYOK) credential pools. All system operations currently query by `user_id = 'owner'`, maintaining complete backwards compatibility without adding complexity to other tables.
+
+## Sentinel Watchdog Agent
+
+The Sentinel is an autonomous background monitor that runs alongside the Swarm and continuously supervises task execution for reliability:
+
+### Capabilities
+1. **Stall Detection** — Every `SENTINEL_POLL_INTERVAL_MINUTES` minutes (default: 5), the Sentinel scans for tasks that have been in `in_progress` for longer than `SENTINEL_STALL_THRESHOLD_MINUTES` (default: 25 minutes). Stalled tasks are automatically marked as `stalled` and an alert is fired.
+2. **Cross-Model Code Review** — After the Worker Agent generates code, the Sentinel uses a *different* LLM provider (excluded from the Worker's provider) to independently review the output for hallucinated imports, truncated code, trivial tests, and logic errors. Code is APPROVED or REJECTED with detailed feedback. A rejected generation triggers one automatic retry before the task is marked `tests_failed`.
+3. **Systemic Failure Detection** — If a project accumulates ≥ 3 `failed`/`tests_failed` tasks within 24 hours, the Sentinel synthesizes a root-cause summary and fires a critical alert.
+
+### Alert Channels
+Configure any combination:
+- **Discord:** `DISCORD_WEBHOOK_URL` — Posts embeds with alert details.
+- **Telegram:** `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` — Sends Markdown messages.
+- **Stdout:** Always logged regardless of webhook configuration (safe for Render log drain).
+
+### Environment Variables
+| Variable | Default | Description |
+|---|---|---|
+| `SENTINEL_STALL_THRESHOLD_MINUTES` | `25` | Minutes before an `in_progress` task is considered stalled |
+| `SENTINEL_POLL_INTERVAL_MINUTES` | `5` | Frequency of Sentinel background checks |
+| `OPENROUTER_SENTINEL_MODEL` | `deepseek/deepseek-r1-distill:free` | OpenRouter model used by Sentinel for code review |
+| `DISCORD_WEBHOOK_URL` | — | Optional Discord webhook for alerts |
+| `TELEGRAM_BOT_TOKEN` | — | Optional Telegram bot token for alerts |
+| `TELEGRAM_CHAT_ID` | — | Optional Telegram chat ID for alerts |
+
+### Dashboard Indicators
+The live dashboard at `/dashboard` now shows:
+- 🟠 **Stalled** column — Tasks stuck beyond the stall threshold.
+- 🟢 **Worker badge** — Which LLM provider generated the code (e.g., `Worker: groq`).
+- 🔁 **Retry badge** — Number of Sentinel-triggered retries for a task (shown only when > 0).
+
 
 ## Deployment (Render.com)
 

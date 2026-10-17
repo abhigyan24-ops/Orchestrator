@@ -50,7 +50,9 @@ def _call_pm_llm(
     Supports provider exclusion for cross-model review and separate models for Worker vs Sentinel.
     """
     primary_url = (os.environ.get("PRIMARY_PM_URL") or "").strip()
-    primary_model = (os.environ.get("PRIMARY_PM_MODEL") or "openai/llama3.1").strip()
+    primary_worker_model = (os.environ.get("PRIMARY_PM_MODEL") or "qwen2.5-coder:7b").strip()
+    primary_sentinel_model = (os.environ.get("PRIMARY_SENTINEL_MODEL") or "qwen2.5-coder:3b").strip()
+    primary_model = primary_sentinel_model if is_sentinel else primary_worker_model
 
     groq_key = (os.environ.get("FALLBACK_PM_KEY") or os.environ.get("GROQ_API_KEY") or "").strip()
     groq_model = (os.environ.get("FALLBACK_PM_MODEL") or "groq/openai/gpt-oss-20b").strip()
