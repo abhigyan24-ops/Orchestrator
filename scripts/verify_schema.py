@@ -3,7 +3,7 @@ Quick verification script: connects to Postgres, applies the schema
 and seed data, then queries each table to confirm everything is in place.
 
 Usage:
-    python verify_schema.py
+    python scripts/verify_schema.py
 """
 
 import asyncio
@@ -11,7 +11,7 @@ import os
 import sys
 
 # Allow running from the project root
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dotenv import load_dotenv
 
@@ -21,6 +21,7 @@ from db.connection import init_pool, close_pool, get_connection, apply_schema, a
 
 
 async def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to an older encoding
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         print("ERROR: DATABASE_URL not set. Copy .env.example to .env first.")
@@ -95,7 +96,7 @@ async def main() -> None:
                 print(f"  ? Unexpected error: {err_msg}")
 
     await close_pool()
-    print("\n✅ All verifications passed. Phase 1 is complete.\n")
+    print("\nThe database is ready.\n")
 
 
 if __name__ == "__main__":

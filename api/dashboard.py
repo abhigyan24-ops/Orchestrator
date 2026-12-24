@@ -1,7 +1,7 @@
 import os
 import secrets
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -21,7 +21,9 @@ templates = Jinja2Templates(directory=TEMPLATES_DIR)
 def verify_dashboard_auth(credentials: HTTPBasicCredentials = Depends(security)) -> str:
     """Constant-time HTTP Basic Auth verification for dashboard endpoints."""
     expected_username = os.environ.get("DASHBOARD_USERNAME", "admin")
-    expected_password = os.environ.get("DASHBOARD_PASSWORD", "orchestrator_secret")
+    expected_password = os.environ.get("DASHBOARD_PASSWORD")
+    if not expected_password:
+        raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD on the server to use the dashboard.")
 
     is_username_correct = secrets.compare_digest(
         credentials.username.encode("utf8"), expected_username.encode("utf8")

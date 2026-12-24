@@ -2,7 +2,6 @@ import pytest
 from asyncpg import Connection
 
 from core.credential_manager import get_next_credential, mark_credential_exhausted, rotate_credential
-from core.models import CredentialStatus
 from core.encryption import encrypt_key
 
 

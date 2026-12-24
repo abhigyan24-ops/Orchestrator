@@ -1,6 +1,6 @@
 # Multi-Agent Orchestrator MCP
 
-A self-hosted [MCP](https://modelcontextprotocol.io/) server that acts as a shared coordination layer for multiple AI coding tools working on the same project. It manages a task queue in PostgreSQL, routes each task to the right tool based on capability, survives free-tier quota limits by rotating between LLM providers, and runs an autonomous Swarm that can write code, open PRs, run tests, and auto-merge — all without human intervention.
+A self-hosted [MCP](https://modelcontextprotocol.io/) server that acts as a shared coordination layer for multiple AI coding tools working on the same project. It manages a task queue in PostgreSQL, routes each task to the right tool based on capability, falls back to another LLM provider when one runs out of quota, and has an optional Swarm that writes code, opens pull requests, runs the tests and merges what passes.
 
 Built to be deployed free on [Render.com](https://render.com) + [Neon Serverless Postgres](https://neon.tech).
 
@@ -9,15 +9,22 @@ Built to be deployed free on [Render.com](https://render.com) + [Neon Serverless
 ## How It Works
 
 ### For AI Coding Tools (MCP Clients)
-Any MCP-compatible tool (Cursor, Claude Desktop, Antigravity, Codex, etc.) connects to `/mcp` over SSE and calls tools like `get_next_task`, `report_task_progress`, and `plan_feature`. The orchestrator handles assignment, dependency blocking, quota tracking, and context sharing so multiple tools can work on the same project without stepping on each other.
+Any MCP-compatible tool (Cursor, Claude Desktop, Antigravity, Codex, etc.) connects to `/mcp` over Streamable HTTP and calls tools like `get_next_task`, `report_task_progress`, and `plan_feature`. The orchestrator handles assignment, dependency blocking, quota tracking, and context sharing so multiple tools can work on the same project without stepping on each other.
 
 ### For the Autonomous Swarm
 When the Swarm is enabled via the dashboard, it picks up `ready` tasks automatically:
-1. **Worker Agent** — calls the LLM to generate implementation code and tests.
-2. **Sentinel Agent** — uses a *different* LLM provider to cross-review the code for hallucinated imports, truncated logic, or fake tests. Rejects and retries if needed.
-3. **DevOps Agent (GitAgent)** — clones the target repo, creates a feature branch, commits the code, pushes, and opens a GitHub PR.
-4. **QA Agent** — runs the test suite locally. If all tests pass with zero failures, it auto-merges the PR. If tests fail, it feeds the output back to the Worker for one retry.
-5. On success, the temporary workspace is deleted. On failure, it is preserved for inspection.
+1. **Worker**: an LLM writes the code and its tests.
+2. **Sentinel**: a *different* LLM provider reviews the code. If it rejects it, the Worker gets one more try.
+3. **GitAgent**: commits to a feature branch, pushes it and opens a pull request.
+4. **QA**: runs the test suite on that commit. If it fails, the Worker gets the output for its one retry.
+5. **Merge**: only if the review approved *and* the tests passed. When no second provider was available to review, the pull request stays open and the task moves to `pending` for you to decide.
+
+To give it access, add a credential with the tool name `GitHub PAT` on the credentials page. Use a repository you can afford to experiment on, and a fine-grained GitHub token limited to that repository.
+
+### Limits of the Swarm
+- QA runs LLM-written code on the server. It runs in a copy without `.git`, without the server's environment variables and with a time limit, but **this is not a sandbox**: it runs as the same user, with network access. Run the server in a container if that matters to you.
+- TypeScript test files need an `npm test` script. Without one, the task fails instead of passing untested.
+- One task runs at a time, and swarm state such as "enabled" is kept in memory, so a restart switches it off.
 
 ---
 
@@ -25,7 +32,7 @@ When the Swarm is enabled via the dashboard, it picks up `ready` tasks automatic
 
 | Feature | Details |
 |---|---|
-| **Task Queue** | PostgreSQL-backed task board with statuses: `ready`, `in_progress`, `blocked`, `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota` |
+| **Task Queue** | PostgreSQL-backed task board with statuses: `pending` (waits for your review), `ready`, `in_progress`, `blocked`, `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota` |
 | **Dependency Blocking** | Tasks can declare `depends_on` a parent task ID; they stay `blocked` until the parent reaches `done` |
 | **Capability-Aware Routing** | `get_next_task` accepts the caller's model list and matches `complexity_score` to model tier (frontier → 5, sonnet → 4, flash/haiku → 2, basic → 1) |
 | **Quota & Credential Management** | Tracks quota exhaustion per `(tool, model)` pair with auto-recovery at `reset_at`. API keys stored Fernet-encrypted in `api_credentials` |
@@ -35,7 +42,7 @@ When the Swarm is enabled via the dashboard, it picks up `ready` tasks automatic
 | **Live Dashboard** | Read-only web UI at `/dashboard` showing task board by project + status, quota state, and recent activity. Auto-refreshes every 5 seconds. HTTP Basic Auth protected |
 | **Sentinel Watchdog** | Background monitor: detects stalled tasks (default: >25 min in `in_progress`), runs cross-model code reviews, and detects systemic failure patterns (≥3 `failed`/`tests_failed` in 24h) |
 | **Alert Channels** | Discord webhook and/or Telegram bot; always logs to stdout |
-| **Cascading Failure Containment** | Before executing a task whose dependency was merged, QA verifies `main` is still green — blocks if not |
+| **Cascading Failure Containment** | Before executing a task whose dependency was merged, QA checks that the default branch still passes its tests, and blocks the task if not |
 
 ---
 
@@ -43,7 +50,7 @@ When the Swarm is enabled via the dashboard, it picks up `ready` tasks automatic
 
 | Layer | Technology |
 |---|---|
-| Server | FastAPI + FastMCP (Streamable HTTP / SSE transport) |
+| Server | FastAPI + FastMCP (Streamable HTTP) |
 | Database | PostgreSQL via `asyncpg` (async connection pool) |
 | LLM Calls | LiteLLM (unified interface over Ollama, Groq, Gemini, OpenRouter) |
 | Auth | Bearer token for MCP clients; HTTP Basic Auth for dashboard |
@@ -66,7 +73,7 @@ The orchestrator never hard-depends on a single LLM. It tries providers in prior
 4. OpenRouter    (OPENROUTER_API_KEY — free tier, e.g. qwen3-coder:free)
 ```
 
-Worker and Sentinel use **separate models** on each provider so cross-model code review is genuinely independent.
+The review excludes the provider that wrote the code, so it needs at least two configured providers.
 
 ---
 
@@ -113,7 +120,7 @@ python scripts/verify_schema.py
 uvicorn app:app --reload
 ```
 
-The MCP SSE endpoint is at `http://localhost:8000/mcp`.  
+The MCP endpoint is at `http://localhost:8000/mcp`.  
 The dashboard is at `http://localhost:8000/dashboard`.
 
 ---
@@ -145,7 +152,7 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 }
 ```
 
-> Client config syntax varies by tool. FastMCP natively supports both SSE and Streamable HTTP transports.
+> Client config syntax varies by tool. The setup page of your own server shows it for four of them.
 
 ---
 
@@ -163,7 +170,7 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 | `ENCRYPTION_KEY` | Yes | Fernet key — generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `MCP_AUTH_TOKEN` | Yes | Bearer token for MCP client auth — generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `DASHBOARD_USERNAME` | Yes | HTTP Basic Auth username for `/dashboard` |
-| `DASHBOARD_PASSWORD` | Yes | HTTP Basic Auth password for `/dashboard` |
+| `DASHBOARD_PASSWORD` | Yes | HTTP Basic Auth password for `/dashboard`. There is no default: without it the dashboard stays closed |
 | `FALLBACK_PM_KEY` | Yes | Free Groq API key ([console.groq.com](https://console.groq.com)) |
 | `GEMINI_API_KEY` | Optional | Free Google AI Studio key |
 | `OPENROUTER_API_KEY` | Optional | Free OpenRouter key |
@@ -177,7 +184,7 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 
 ## Sentinel Watchdog
 
-The Sentinel runs as a background loop alongside the server. It polls every `SENTINEL_POLL_INTERVAL_MINUTES` (default: 5) minutes and does three things:
+The Sentinel runs as a background loop alongside the server. It polls every `SENTINEL_POLL_INTERVAL_MINUTES` (default: 5) minutes and does these things:
 
 1. **Stall Detection** — Tasks stuck in `in_progress` beyond `SENTINEL_STALL_THRESHOLD_MINUTES` (default: 25) are marked `stalled` and an alert is fired.
 2. **Cross-Model Code Review** — After the Worker generates code, the Sentinel uses a *different* LLM provider (excluded from the Worker's) to review for hallucinated imports, truncated code, placeholder logic, or fake tests. Rejected code triggers one automatic retry before the task is marked `tests_failed`.
@@ -201,6 +208,7 @@ orchestrator/
 │   └── auth.py             # Bearer token verification
 ├── core/
 │   ├── task_manager.py     # Task CRUD, dependency unblocking, swarm loop
+│   ├── planner.py          # Turns a feature plan into ordered tasks
 │   ├── pm_llm.py           # LLM fallback chain (Ollama → Groq → Gemini → OpenRouter)
 │   ├── swarm.py            # Worker / DevOps / QA agent execution loop
 │   ├── sentinel.py         # Watchdog: stall detection, code review, failure analysis

@@ -5,7 +5,7 @@ import asyncpg
 from typing import AsyncGenerator
 from dotenv import load_dotenv
 
-from db.connection import init_pool, close_pool, get_pool, apply_schema, apply_seed
+from db.connection import init_pool, close_pool, apply_schema, apply_seed
 
 # Load environment variables for testing
 load_dotenv()

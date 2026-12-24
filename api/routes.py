@@ -1,9 +1,13 @@
-from typing import List, Optional
+import asyncio
+import uuid
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 
 from db.connection import get_connection
-from core.models import Task, TaskStatus
+from core import planner
+from core.git_agent import extract_owner_repo
+from core.models import TaskStatus
 from core.encryption import encrypt_key
 from mcp_server.auth import verify_token
 from core.task_manager import add_task
@@ -104,51 +108,13 @@ async def create_new_task(task: TaskCreate):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-import uuid
-import asyncio
-
 planning_jobs = {}
+_running_jobs = set()  # asyncio only keeps weak references to tasks
+
 
 async def background_plan_feature(job_id: str, req: PlanFeatureRequest):
     try:
-        from core import pm_llm, context_manager
-        
-        ctx = await context_manager.get_context(req.project_id)
-        ctx_str = ctx.model_dump_json() if ctx else ""
-        
-        # Run the synchronous LLM call in a thread to not block the event loop
-        tasks_plan = await asyncio.to_thread(pm_llm.decompose_feature, req.project_id, req.feature_description, ctx_str)
-        
-        if not tasks_plan:
-            planning_jobs[job_id] = {"status": "failed", "error": "Failed to generate task plan (empty)."}
-            return
-            
-        created_task_ids = {} # map title -> db id
-        
-        for t in tasks_plan:
-            dep_title = t.get("depends_on")
-            dep_id = created_task_ids.get(dep_title) if dep_title else None
-            
-            ac = t.get("acceptance_criteria", "")
-            if isinstance(ac, list):
-                ac = "\n".join([f"- {item}" for item in ac])
-                
-            brief = t.get("brief", "")
-            if isinstance(brief, list):
-                brief = "\n".join(brief)
-            
-            db_task = await add_task(
-                project_id=req.project_id,
-                title=t.get("title", "Untitled Task"),
-                category=t.get("category", "boilerplate"),
-                brief=brief,
-                acceptance_criteria=ac,
-                complexity_score=t.get("complexity_score", 1),
-                depends_on=dep_id,
-                repo_url=req.repo_url
-            )
-            created_task_ids[db_task.title] = db_task.id
-            
+        await planner.plan_feature(req.project_id, req.feature_description, req.repo_url)
         planning_jobs[job_id] = {"status": "completed"}
     except Exception as e:
         print(f"Background planning failed: {e}")
@@ -157,10 +123,16 @@ async def background_plan_feature(job_id: str, req: PlanFeatureRequest):
 @router.post("/plan_feature")
 async def api_plan_feature(req: PlanFeatureRequest):
     """Start the AI PM to generate a list of tasks in the background."""
+    try:
+        extract_owner_repo(req.repo_url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     job_id = str(uuid.uuid4())
     planning_jobs[job_id] = {"status": "processing"}
     
-    asyncio.create_task(background_plan_feature(job_id, req))
+    job = asyncio.create_task(background_plan_feature(job_id, req))
+    _running_jobs.add(job)
+    job.add_done_callback(_running_jobs.discard)
     
     return {"status": "processing", "job_id": job_id}
 
@@ -190,10 +162,18 @@ async def get_swarm_status():
 
 @router.post("/tasks/retry_failed")
 async def retry_failed_tasks():
-    """Reset any failed tasks to ready so the swarm can re-process them."""
+    """Put stopped swarm tasks back in the queue. Tasks that still wait for another task stay where they are."""
     async with get_connection() as conn:
         res = await conn.execute(
-            "UPDATE tasks SET status = 'ready', assigned_tool = NULL WHERE status = 'failed' AND repo_url IS NOT NULL"
+            """
+            UPDATE tasks t SET status = 'ready', assigned_tool = NULL, updated_at = NOW()
+            WHERE repo_url IS NOT NULL AND (
+                status IN ('failed', 'tests_failed', 'stalled')
+                OR (status = 'blocked' AND EXISTS (
+                    SELECT 1 FROM tasks parent WHERE parent.id = t.depends_on AND parent.status = 'done'
+                ))
+            )
+            """
         )
         return {"status": "success", "message": res}
 
@@ -201,10 +181,8 @@ async def retry_failed_tasks():
 @router.post("/tasks/{task_id}/done")
 async def mark_task_done(task_id: int):
     """Mark a task done and unblock its dependents."""
-    from core.task_manager import update_task_status
+    from core.task_manager import get_task, update_task_status
+    if not await get_task(task_id):
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
     await update_task_status(task_id, TaskStatus.DONE, assigned_agent="QA Agent")
     return {"status": "success", "message": f"Task #{task_id} marked as done and dependents unblocked."}
-
-
-
-

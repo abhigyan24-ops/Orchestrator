@@ -1,5 +1,7 @@
+import asyncio
+import os
+import re
 from typing import Optional, Tuple, List
-from datetime import datetime, timezone
 
 from asyncpg import Connection
 
@@ -7,6 +9,18 @@ from db.connection import get_connection
 from core.models import Task, TaskStatus, QuotaEvent
 from core.quota_tracker import get_quota_status, mark_exhausted, log_event
 from core.credential_manager import get_next_credential, mark_credential_exhausted
+
+
+def model_tier(model: str) -> int:
+    """How hard a task a model may take: 5 frontier, 4 sonnet, 2 small and fast, 1 unknown."""
+    words = set(re.split(r"[^a-z0-9.]+", model.lower()))
+    if words & {"mini", "nano", "lite", "flash", "haiku"}:
+        return 2
+    if "sonnet" in words:
+        return 4
+    if words & {"pro", "opus", "fable", "4o", "4.6", "o1", "o3"} or any(w.startswith("gpt5") for w in words) or {"gpt", "5"} <= words:
+        return 5
+    return 1
 
 
 async def pick_tool(category: str, conn: Optional[Connection] = None) -> Tuple[Optional[str], Optional[str]]:
@@ -46,58 +60,32 @@ async def get_next_task(
     project_id: str, tool_name: str, available_models: List[str] = None, conn: Optional[Connection] = None
 ) -> Optional[Task]:
     """Returns the oldest task with status='ready' and assigned_tool IS NULL for that project.
-    If model_name is given, ensures the category matches tool_skills.
+    If available_models is given, only tasks those models are strong enough for are returned.
     Marks it in_progress.
     """
     async def _execute(c: Connection):
         # Determine capability tier of available models
-        # Tier 5: Frontier/Pro, Tier 4: Sonnet, Tier 2: Flash/Mini/Haiku, Tier 1: Basic
-        max_tier = 1
-        assigned_model = ""
-        if available_models:
-            assigned_model = available_models[0] # Record the primary one being used
-            for m in available_models:
-                m_lower = m.lower()
-                if "pro" in m_lower or "opus" in m_lower or "4o" in m_lower or "4.6" in m_lower or "o1" in m_lower or "o3" in m_lower:
-                    tier = 5
-                elif "sonnet" in m_lower:
-                    tier = 4
-                elif "flash" in m_lower or "haiku" in m_lower or "mini" in m_lower:
-                    tier = 2
-                else:
-                    tier = 1
-                max_tier = max(max_tier, tier)
-        else:
-            max_tier = 5 # If not specified, assume capable of anything
+        max_tier = max(map(model_tier, available_models)) if available_models else 5
+        assigned_model = available_models[0] if available_models else ""
 
-        # Find the oldest ready task matching capability
-        query = f"""
-            SELECT id 
-            FROM tasks 
-            WHERE project_id = $1 AND status = 'ready' AND assigned_tool IS NULL 
-            AND complexity_score <= $2
-            ORDER BY created_at ASC 
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-        """
-        args = [project_id, max_tier]
-
-        row = await c.fetchrow(query, *args)
-        if not row:
-            return None
-
-        task_id = row['id']
-        
-        # Mark in_progress
+        # Finding and claiming the task is one statement, so two tools can never get the same one.
         updated = await c.fetchrow(
             """
-            UPDATE tasks 
+            UPDATE tasks
             SET status = 'in_progress', assigned_tool = $1::text, assigned_model = $2::text, updated_at = NOW()
-            WHERE id = $3
+            WHERE id = (
+                SELECT id FROM tasks
+                WHERE project_id = $3 AND status = 'ready' AND assigned_tool IS NULL AND complexity_score <= $4
+                ORDER BY created_at ASC, id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
             RETURNING *
             """,
-            tool_name, assigned_model, task_id
+            tool_name, assigned_model, project_id, max_tier
         )
+        if not updated:
+            return None
         return Task(**dict(updated))
 
     if conn:
@@ -182,10 +170,10 @@ async def report_progress(
                 next_cred = await get_next_credential(t_name, conn=c)
                 if next_cred:
                     # We have a fallback credential! We also need to recover the model quota so it can be picked again immediately
-                    await c.execute("UPDATE quota_status SET status = 'available', reset_at = NULL WHERE tool_name = $1 AND model_name = $2", t_name, m_name)
+                    await c.execute("UPDATE quota_status SET status = 'available', reset_at = NULL WHERE tool_name = $1 AND model_name = $2", t_name, exhausted_model)
                     return f"Switched {t_name} to {next_cred.account_label}, continuing silently."
                 else:
-                    status = await get_quota_status(t_name, m_name, conn=c)
+                    status = await get_quota_status(t_name, exhausted_model, conn=c)
                     reset_time = status.reset_at.strftime("%Y-%m-%d %H:%M:%S UTC") if status and status.reset_at else f"~{reset_hint_hours}h"
                     return f"All API keys exhausted for {t_name}. Earliest reset: {reset_time}. Add a new key or wait."
             else:
@@ -206,9 +194,8 @@ async def report_progress(
 
     if conn:
         return await _execute(conn)
-    else:
-        async with get_connection() as c:
-            return await _execute(c)
+    async with get_connection() as c, c.transaction():
+        return await _execute(c)
 
 
 async def add_task(
@@ -226,15 +213,15 @@ async def add_task(
     base_branch: str = 'main',
     conn: Optional[Connection] = None
 ) -> Task:
-    """Add a new task. Sets status to blocked if depends_on is given, else ready."""
-    status = 'blocked' if depends_on else 'ready'
-    
+    """Add a new task. It is blocked while the task it depends on is not done, else ready."""
     async def _execute(c: Connection):
-        # Validate dependency exists if provided
+        status = 'ready'
         if depends_on:
-            dep_exists = await c.fetchval("SELECT 1 FROM tasks WHERE id = $1", depends_on)
-            if not dep_exists:
+            parent_status = await c.fetchval("SELECT status FROM tasks WHERE id = $1", depends_on)
+            if parent_status is None:
                 raise ValueError(f"Dependency task {depends_on} does not exist.")
+            if parent_status != 'done':
+                status = 'blocked'
 
         row = await c.fetchrow(
             """
@@ -334,7 +321,7 @@ async def update_task_status(
     worker_provider: Optional[str] = None
 ):
     """Helper to update a task's status for the Swarm, record outputs, and unblock dependent tasks."""
-    async with get_connection() as c:
+    async with get_connection() as c, c.transaction():
         query = """
             UPDATE tasks 
             SET status = $1, 
@@ -359,8 +346,6 @@ async def update_task_status(
                 task_id
             )
 
-import asyncio
-
 _swarm_running = False
 _swarm_task = None
 
@@ -370,11 +355,21 @@ async def _swarm_worker_loop():
     while _swarm_running:
         try:
             async with get_connection() as c:
-                row = await c.fetchrow("SELECT id FROM tasks WHERE status = 'ready' AND repo_url IS NOT NULL ORDER BY created_at ASC LIMIT 1")
-                if row:
-                    task_id = row['id']
-                    # Yield back to the event loop so we don't block
-                    await execute_task_with_swarm(task_id)
+                task_id = await c.fetchval(
+                    """
+                    UPDATE tasks SET status = 'in_progress', assigned_tool = 'Worker Agent', updated_at = NOW()
+                    WHERE id = (
+                        SELECT id FROM tasks
+                        WHERE status = 'ready' AND repo_url IS NOT NULL
+                        ORDER BY created_at ASC, id ASC
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING id
+                    """
+                )
+            if task_id:
+                await execute_task_with_swarm(task_id)
         except Exception as e:
             print(f"Swarm loop exception: {e}")
             
@@ -422,6 +417,8 @@ async def _sentinel_monitor_loop():
             for row in project_rows:
                 if not _sentinel_running:
                     break
+                # 3. Put tasks back in the queue when a tool has quota again
+                await retry_waiting_tasks(row["project_id"])
                 await detect_repeating_failures(row["project_id"])
 
         except Exception as e:
@@ -437,7 +434,9 @@ def set_sentinel_status(enabled: bool):
     if enabled and (_sentinel_task is None or _sentinel_task.done()):
         _sentinel_task = asyncio.create_task(_sentinel_monitor_loop())
         print("Sentinel monitor loop started.")
-    elif not enabled:
+    elif not enabled and _sentinel_task:
+        _sentinel_task.cancel()
+        _sentinel_task = None
         print("Sentinel monitor loop stopped.")
 
 

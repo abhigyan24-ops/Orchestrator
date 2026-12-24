@@ -1,4 +1,15 @@
 const API_BASE = '/api';
+
+// Titles, labels and statuses come from people, other tools and language models, so they never go in as HTML.
+function escapeHtml(value) {
+    const div = document.createElement('div');
+    div.textContent = value ?? '';
+    return div.innerHTML.replace(/"/g, '&quot;');
+}
+
+function reportError(e) {
+    alert(e.message);
+}
 let authToken = localStorage.getItem('mcp_auth_token');
 
 // DOM Elements
@@ -38,11 +49,6 @@ async function init() {
     if (authToken) {
         const valid = await checkToken(authToken);
         if (valid) {
-            try {
-                const swarmRes = await apiCall('/swarm/status');
-                swarmEnabled = swarmRes.swarm_enabled;
-                if(swarmToggleBtn) updateSwarmUI();
-            } catch(e) {}
             showDashboard();
             return;
         }
@@ -76,20 +82,37 @@ loginBtn.addEventListener('click', async () => {
     } else {
         loginError.classList.remove('hidden');
     }
-    loginBtn.textContent = 'Access Brain';
+    loginBtn.textContent = 'Log in';
 });
 
 logoutBtn.addEventListener('click', () => {
     authToken = null;
     localStorage.removeItem('mcp_auth_token');
+    showSetupValues(null);
     showLogin();
 });
 
 function showDashboard() {
     loginScreen.classList.add('hidden');
     dashboard.classList.remove('hidden');
-    loadCredentials();
-    loadTasks();
+    showSetupValues(authToken);
+    loadCredentials().catch(reportError);
+    loadTasks().catch(reportError);
+    apiCall('/swarm/status').then(res => {
+        swarmEnabled = res.swarm_enabled;
+        updateSwarmUI();
+    }).catch(reportError);
+}
+
+// The setup snippets show this server's address, and your token only while you are logged in.
+document.querySelectorAll('.setup-panel code').forEach(code => { code.dataset.template = code.textContent; });
+
+function showSetupValues(token) {
+    document.querySelectorAll('.setup-panel code').forEach(code => {
+        code.textContent = code.dataset.template
+            .replaceAll('YOUR_SERVER', location.origin)
+            .replaceAll('YOUR_MCP_AUTH_TOKEN', token || 'YOUR_MCP_AUTH_TOKEN');
+    });
 }
 
 function showLogin() {
@@ -155,12 +178,12 @@ if (retryFailedBtn) {
 
 function updateSwarmUI() {
     if (swarmEnabled) {
-        swarmToggleBtn.textContent = '🛑 Stop Auto-Swarm';
+        swarmToggleBtn.textContent = 'Stop Swarm';
         swarmToggleBtn.style.background = 'rgba(220, 38, 38, 0.2)';
         swarmToggleBtn.style.color = 'var(--error)';
         swarmToggleBtn.style.borderColor = 'var(--error)';
     } else {
-        swarmToggleBtn.textContent = '🚀 Start Auto-Swarm';
+        swarmToggleBtn.textContent = 'Start Swarm';
         swarmToggleBtn.style.background = '';
         swarmToggleBtn.style.color = 'var(--accent)';
         swarmToggleBtn.style.borderColor = 'var(--accent)';
@@ -182,7 +205,11 @@ async function apiCall(endpoint, options = {}) {
         logoutBtn.click();
         throw new Error("Unauthorized");
     }
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(typeof data.detail === 'string' ? data.detail : `The server answered with error ${res.status}.`);
+    }
+    return data;
 }
 
 // Credentials
@@ -198,10 +225,10 @@ async function loadCredentials() {
     creds.forEach(c => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td><strong>${c.tool_name}</strong></td>
-            <td>${c.account_label}</td>
-            <td>${c.tool_type}</td>
-            <td><span class="status-badge status-${c.status}">${c.status}</span></td>
+            <td><strong>${escapeHtml(c.tool_name)}</strong></td>
+            <td>${escapeHtml(c.account_label)}</td>
+            <td>${escapeHtml(c.tool_type)}</td>
+            <td><span class="status-badge status-${escapeHtml(c.status)}">${escapeHtml(c.status.replaceAll('_', ' '))}</span></td>
             <td><button class="delete-btn" onclick="deleteCred(${c.id})">Delete</button></td>
         `;
         credTableBody.appendChild(tr);
@@ -217,7 +244,11 @@ addCredForm.addEventListener('submit', async (e) => {
         tool_type: document.getElementById('cred-type').value
     };
     
-    await apiCall('/credentials', { method: 'POST', body: payload });
+    try {
+        await apiCall('/credentials', { method: 'POST', body: payload });
+    } catch (err) {
+        return reportError(err);
+    }
     addCredForm.reset();
     addCredModal.classList.add('hidden');
     loadCredentials();
@@ -225,8 +256,12 @@ addCredForm.addEventListener('submit', async (e) => {
 
 window.deleteCred = async function(id) {
     if (!confirm('Are you sure you want to delete this credential?')) return;
-    await apiCall(`/credentials/${id}`, { method: 'DELETE' });
-    loadCredentials();
+    try {
+        await apiCall(`/credentials/${id}`, { method: 'DELETE' });
+        await loadCredentials();
+    } catch (err) {
+        reportError(err);
+    }
 };
 
 // Tasks
@@ -235,7 +270,7 @@ async function loadTasks() {
     taskTableBody.innerHTML = '';
     
     if (tasks.length === 0) {
-        taskTableBody.innerHTML = '<tr><td colspan="6">No tasks found.</td></tr>';
+        taskTableBody.innerHTML = '<tr><td colspan="7">No tasks found.</td></tr>';
         return;
     }
 
@@ -243,12 +278,12 @@ async function loadTasks() {
         const tr = document.createElement('tr');
         tr.innerHTML = `
             <td>#${t.id}</td>
-            <td>${t.project_id}</td>
-            <td>${t.title}</td>
+            <td>${escapeHtml(t.project_id)}</td>
+            <td>${escapeHtml(t.title)}</td>
             <td>Tier ${t.complexity_score || 1}</td>
-            <td><span class="status-badge status-${t.status}">${t.status}</span></td>
-            <td>${t.assigned_tool || '-'}</td>
-            <td>${new Date(t.created_at).toLocaleString()}</td>
+            <td><span class="status-badge status-${escapeHtml(t.status)}">${escapeHtml(t.status.replaceAll('_', ' '))}</span></td>
+            <td>${escapeHtml(t.assigned_tool || '-')}</td>
+            <td>${new Date(t.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
         `;
         taskTableBody.appendChild(tr);
     });
@@ -260,10 +295,15 @@ addTaskForm.addEventListener('submit', async (e) => {
         project_id: document.getElementById('task-project').value,
         title: document.getElementById('task-title').value,
         category: document.getElementById('task-category').value,
-        description: document.getElementById('task-desc').value
+        description: document.getElementById('task-desc').value,
+        repo_url: document.getElementById('task-repo').value || null
     };
     
-    await apiCall('/tasks', { method: 'POST', body: payload });
+    try {
+        await apiCall('/tasks', { method: 'POST', body: payload });
+    } catch (err) {
+        return reportError(err);
+    }
     addTaskForm.reset();
     addTaskModal.classList.add('hidden');
     loadTasks();
@@ -277,7 +317,7 @@ if (planFeatureForm) {
         e.preventDefault();
         const btn = document.getElementById('plan-submit-btn');
         const originalText = btn.textContent;
-        btn.textContent = 'Starting AI Planner...';
+        btn.textContent = 'Starting...';
         btn.disabled = true;
         
         const payload = {
@@ -290,12 +330,12 @@ if (planFeatureForm) {
             const res = await apiCall('/plan_feature', { method: 'POST', body: payload });
             const jobId = res.job_id;
             
-            btn.textContent = 'Planning in background (0s)...';
+            btn.textContent = 'Planning (0s)...';
             let elapsed = 0;
             
             const pollInterval = setInterval(async () => {
                 elapsed += 2;
-                btn.textContent = `Planning in background (${elapsed}s)...`;
+                btn.textContent = `Planning (${elapsed}s)...`;
                 
                 try {
                     const statusRes = await apiCall(`/plan_feature/${jobId}`);
@@ -309,7 +349,7 @@ if (planFeatureForm) {
                         btn.disabled = false;
                     } else if (statusRes.status === 'failed') {
                         clearInterval(pollInterval);
-                        alert("AI Planning failed: " + statusRes.error);
+                        alert("Planning failed: " + statusRes.error);
                         btn.textContent = originalText;
                         btn.disabled = false;
                     }
@@ -319,8 +359,7 @@ if (planFeatureForm) {
             }, 2000);
             
         } catch (err) {
-            alert("Failed to start planning job.");
-            console.error(err);
+            reportError(err);
             btn.textContent = originalText;
             btn.disabled = false;
         }
@@ -330,7 +369,7 @@ if (planFeatureForm) {
 // Periodic refresh for tasks (every 10s)
 setInterval(() => {
     if (authToken && !dashboard.classList.contains('hidden')) {
-        loadTasks();
+        loadTasks().catch(e => console.warn('Refresh failed:', e));
     }
 }, 10000);
 

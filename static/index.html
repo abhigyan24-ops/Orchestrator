@@ -13,8 +13,8 @@
         <h1>Orchestrator Login</h1>
         <p>Enter your MCP Auth Token to access the dashboard.</p>
         <div class="input-group">
-            <input type="password" id="auth-token" placeholder="Bearer Token" />
-            <button id="login-btn">Access Brain</button>
+            <input type="password" id="auth-token" placeholder="Token" aria-label="MCP auth token" />
+            <button id="login-btn">Log in</button>
         </div>
         <p id="login-error" class="error-msg hidden">Invalid token or server offline.</p>
     </div>
@@ -71,9 +71,9 @@
                         <pre><code id="cursor-code">{
   "mcpServers": {
     "orchestrator": {
-      "url": "https://orchestrator-d3h8.onrender.com/mcp",
+      "url": "YOUR_SERVER/mcp",
       "headers": {
-        "Authorization": "Bearer XRpbN-hS7dZtInpyR4m3LAWri5JrMh4N8J-WUJDmR6M"
+        "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
       }
     }
   }
@@ -90,9 +90,9 @@
                         <pre><code id="ag-code">{
   "mcpServers": {
     "orchestrator": {
-      "url": "https://orchestrator-d3h8.onrender.com/mcp",
+      "url": "YOUR_SERVER/mcp",
       "headers": {
-        "Authorization": "Bearer XRpbN-hS7dZtInpyR4m3LAWri5JrMh4N8J-WUJDmR6M"
+        "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
       },
       "alwaysAllow": [
         "get_next_task",
@@ -118,9 +118,9 @@
                         <pre><code id="kiro-code">{
   "orchestrator": {
     "type": "http",
-    "url": "https://orchestrator-d3h8.onrender.com/mcp",
+    "url": "YOUR_SERVER/mcp",
     "headers": {
-      "Authorization": "Bearer XRpbN-hS7dZtInpyR4m3LAWri5JrMh4N8J-WUJDmR6M"
+      "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
     }
   }
 }</code></pre>
@@ -136,9 +136,9 @@
                         <pre><code id="claude-code">{
   "mcpServers": {
     "orchestrator": {
-      "url": "https://orchestrator-d3h8.onrender.com/mcp",
+      "url": "YOUR_SERVER/mcp",
       "headers": {
-        "Authorization": "Bearer XRpbN-hS7dZtInpyR4m3LAWri5JrMh4N8J-WUJDmR6M"
+        "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
       }
     }
   }
@@ -176,9 +176,9 @@
                 <div class="header-action">
                     <h2>Task Monitor</h2>
                     <div>
-                        <button id="swarm-toggle-btn" class="secondary-btn" style="margin-right: 8px; border-color: var(--accent); color: var(--accent);">🚀 Start Auto-Swarm</button>
-                        <button id="retry-failed-btn" class="secondary-btn" style="margin-right: 8px;">🔄 Retry Failed</button>
-                        <button id="show-plan-feature-modal" class="secondary-btn" style="margin-right: 8px;">✨ Plan Feature</button>
+                        <button id="swarm-toggle-btn" class="secondary-btn" style="margin-right: 8px; border-color: var(--accent); color: var(--accent);">Start Swarm</button>
+                        <button id="retry-failed-btn" class="secondary-btn" style="margin-right: 8px;">Retry stopped tasks</button>
+                        <button id="show-plan-feature-modal" class="secondary-btn" style="margin-right: 8px;">Plan a feature</button>
                         <button id="show-add-task-modal" class="primary-btn">+ Create Task</button>
                     </div>
                 </div>
@@ -210,19 +210,19 @@
             <h3>Add API Credential</h3>
             <form id="add-cred-form">
                 <div class="input-group">
-                    <label>Tool Name</label>
+                    <label for="cred-tool">Tool Name</label>
                     <input type="text" id="cred-tool" placeholder="e.g. claude" required>
                 </div>
                 <div class="input-group">
-                    <label>Account Label</label>
+                    <label for="cred-label">Account Label</label>
                     <input type="text" id="cred-label" placeholder="e.g. primary-tier3" required>
                 </div>
                 <div class="input-group">
-                    <label>API Key</label>
+                    <label for="cred-key">API Key</label>
                     <input type="password" id="cred-key" placeholder="sk-..." required>
                 </div>
                 <div class="input-group">
-                    <label>Tool Type</label>
+                    <label for="cred-type">Tool Type</label>
                     <select id="cred-type">
                         <option value="api_based">API Based (Cloud)</option>
                         <option value="ide_native">IDE Native (Local/Editor)</option>
@@ -241,24 +241,28 @@
             <h3>Create New Task</h3>
             <form id="add-task-form">
                 <div class="input-group">
-                    <label>Project ID</label>
+                    <label for="task-project">Project ID</label>
                     <input type="text" id="task-project" placeholder="e.g. ecommerce-v1" required>
                 </div>
                 <div class="input-group">
-                    <label>Title</label>
+                    <label for="task-title">Title</label>
                     <input type="text" id="task-title" placeholder="e.g. Build Login Screen" required>
                 </div>
                 <div class="input-group">
-                    <label>Category (Target Tool)</label>
+                    <label for="task-category">Category (Target Tool)</label>
                     <input type="text" id="task-category" placeholder="e.g. frontend" required>
                 </div>
                 <div class="input-group">
-                    <label>Description & References</label>
+                    <label for="task-repo">GitHub repo URL (only needed for the Swarm)</label>
+                    <input type="url" id="task-repo" placeholder="https://github.com/user/repo">
+                </div>
+                <div class="input-group">
+                    <label for="task-desc">Description and references</label>
                     <textarea id="task-desc" placeholder="Paste GitHub links, instructions, and spec links here..." rows="4"></textarea>
                 </div>
                 <div class="modal-actions">
                     <button type="button" class="cancel-btn modal-close">Cancel</button>
-                    <button type="submit" class="primary-btn">Dispatch Task</button>
+                    <button type="submit" class="primary-btn">Create task</button>
                 </div>
             </form>
         </div>
@@ -266,19 +270,19 @@
 
     <div id="plan-feature-modal" class="modal hidden">
         <div class="modal-content glass-panel">
-            <h3>Plan Feature (AI PM)</h3>
-            <p style="margin-bottom: 1rem; color: #a1a1aa; font-size: 0.9rem;">The Orchestrator will use your Hybrid PM LLM to decompose this feature into an actionable task graph.</p>
+            <h3>Plan a feature</h3>
+            <p style="margin-bottom: 1rem; color: #a1a1aa; font-size: 0.9rem;">A language model splits the feature into small tasks and puts them in the queue.</p>
             <form id="plan-feature-form">
                 <div class="input-group">
-                    <label>Project ID</label>
+                    <label for="plan-project">Project ID</label>
                     <input type="text" id="plan-project" placeholder="e.g. ecommerce-v1" required>
                 </div>
                 <div class="input-group">
-                    <label>GitHub Repo URL</label>
+                    <label for="plan-repo">GitHub Repo URL</label>
                     <input type="url" id="plan-repo" placeholder="https://github.com/user/repo" required>
                 </div>
                 <div class="input-group">
-                    <label>Feature Description</label>
+                    <label for="plan-desc">Feature Description</label>
                     <textarea id="plan-desc" placeholder="Describe the feature in plain English..." rows="4" required></textarea>
                 </div>
                 <div class="modal-actions">

@@ -1,7 +1,9 @@
+import asyncio
 import json
 from mcp_server.server import mcp
 from core import task_manager
 from core import context_manager
+from core import planner
 
 
 @mcp.tool()
@@ -59,7 +61,8 @@ async def create_task(
     If depends_on is provided, this task will be BLOCKED until the dependent task succeeds.
     """
     task = await task_manager.add_task(
-        project_id, title, category, description, depends_on, repo_url, branch, target_folder, base_branch
+        project_id, title, category, description=description, depends_on=depends_on, repo_url=repo_url,
+        branch=branch, target_folder=target_folder, base_branch=base_branch
     )
     return task.model_dump_json()
 
@@ -110,40 +113,17 @@ async def list_tasks(project_id: str = "", status: str = "", limit: int = 50) ->
 
 
 @mcp.tool()
-async def plan_feature(project_id: str, feature_description: str) -> str:
+async def plan_feature(project_id: str, feature_description: str, repo_url: str = None) -> str:
     """
     Use the AI Project Manager to decompose a vague feature request into a dependency-ordered task graph.
     The tasks are automatically added to the queue and returned as JSON.
+    Give repo_url if the autonomous Swarm should be able to work on them.
     """
-    from core import pm_llm
-    ctx = await context_manager.get_context(project_id)
-    ctx_str = ctx.model_dump_json() if ctx else ""
-    
-    tasks_plan = pm_llm.decompose_feature(project_id, feature_description, ctx_str)
-    if not tasks_plan:
-        return json.dumps({"error": "Failed to generate task plan."})
-        
-    created_task_ids = {} # map title -> db id
-    results = []
-    
-    for t in tasks_plan:
-        # resolve depends_on
-        dep_title = t.get("depends_on")
-        dep_id = created_task_ids.get(dep_title) if dep_title else None
-        
-        db_task = await task_manager.add_task(
-            project_id=project_id,
-            title=t.get("title", "Untitled Task"),
-            category=t.get("category", "boilerplate"),
-            brief=t.get("brief", ""),
-            acceptance_criteria=t.get("acceptance_criteria", ""),
-            complexity_score=t.get("complexity_score", 1),
-            depends_on=dep_id
-        )
-        created_task_ids[db_task.title] = db_task.id
-        results.append(db_task.model_dump())
-        
-    return json.dumps({"tasks_created": len(results), "tasks": results}, default=str)
+    try:
+        tasks = await planner.plan_feature(project_id, feature_description, repo_url)
+    except Exception as e:
+        return json.dumps({"error": f"Failed to generate task plan: {e}"})
+    return json.dumps({"tasks_created": len(tasks), "tasks": [t.model_dump() for t in tasks]}, default=str)
 
 
 @mcp.tool()
@@ -160,7 +140,8 @@ async def escalate_to_pm(task_id: int, current_state: str, blocker_description: 
     ctx = await context_manager.get_context(task.project_id)
     ctx_str = ctx.model_dump_json() if ctx else ""
     
-    strategy = pm_llm.resolve_escalation(
+    strategy = await asyncio.to_thread(
+        pm_llm.resolve_escalation,
         task_id=task.id, 
         task_brief=task.brief or task.title, 
         current_state=current_state, 

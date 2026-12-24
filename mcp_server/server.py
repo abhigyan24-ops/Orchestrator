@@ -7,7 +7,7 @@ from fastmcp import FastMCP
 mcp = FastMCP("MultiAgentOrchestrator")
 
 # We import tools here so they register with the mcp instance
-import mcp_server.tools
+import mcp_server.tools  # noqa: F401 (registers the tools)
 
 if not hasattr(mcp, "streamable_http_app"):
     mcp.streamable_http_app = lambda path="/", **kwargs: mcp.http_app(path=path, transport="streamable-http", **kwargs)

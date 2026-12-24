@@ -1,4 +1,5 @@
 :root {
+    color-scheme: dark;
     --bg-color: #0f1115;
     --glass-bg: rgba(255, 255, 255, 0.03);
     --glass-border: rgba(255, 255, 255, 0.08);
@@ -305,7 +306,7 @@ pre {
     background: rgba(0, 0, 0, 0.2);
     border-radius: 12px;
     border: 1px solid var(--glass-border);
-    overflow: hidden;
+    overflow-x: auto;
 }
 
 table {
@@ -473,4 +474,14 @@ tr:hover td {
 .copy-btn {
     padding: 6px 12px;
     font-size: 12px;
+}
+
+/* Narrow windows: the navigation goes above the content instead of beside it */
+@media (max-width: 800px) {
+    #dashboard { flex-direction: column; width: 94vw; height: 94vh; gap: 12px; }
+    .sidebar { width: auto; padding: 16px; }
+    .sidebar nav { flex-direction: row; flex-wrap: wrap; }
+    .content { min-height: 0; }
+    .tab-content { padding: 16px; }
+    .header-action { flex-wrap: wrap; gap: 12px; }
 }

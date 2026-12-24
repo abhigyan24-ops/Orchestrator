@@ -1,6 +1,5 @@
 import pytest
-import os
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI, Depends
 from fastapi.testclient import TestClient
 from mcp_server.auth import verify_token
 

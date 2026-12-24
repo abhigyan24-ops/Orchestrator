@@ -1,11 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-import json
 
 from asyncpg import Connection
 
 from db.connection import get_connection
-from core.models import QuotaStatus, QuotaState, QuotaEvent
+from core.models import QuotaStatus, QuotaEvent
 
 
 async def get_quota_status(
@@ -17,7 +16,7 @@ async def get_quota_status(
     async def _execute(c: Connection):
         # Auto-recovery check first
         now = datetime.now(timezone.utc)
-        await c.execute(
+        recovered = await c.execute(
             """
             UPDATE quota_status 
             SET status = 'available', reset_at = NULL 
@@ -26,6 +25,12 @@ async def get_quota_status(
             """,
             tool_name, model_name, now
         )
+        if recovered != "UPDATE 0":
+            # The keys ran out together with the quota, so they are usable again as well.
+            await c.execute(
+                "UPDATE api_credentials SET status = 'available' WHERE tool_name = $1 AND status = 'exhausted'",
+                tool_name
+            )
         
         row = await c.fetchrow(
             """

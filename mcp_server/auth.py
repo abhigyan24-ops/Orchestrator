@@ -8,6 +8,13 @@ from fastapi.params import Depends
 # HTTPBearer extracts the Bearer token, auto_error=False allows falling back to query param
 security = HTTPBearer(auto_error=False)
 
+
+def token_matches(token: str) -> bool:
+    """Constant-time comparison with MCP_AUTH_TOKEN. False when the server has no token."""
+    expected = os.environ.get("MCP_AUTH_TOKEN", "")
+    return bool(expected) and secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+
+
 async def verify_token(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
@@ -33,9 +40,8 @@ async def verify_token(
             detail="Missing or invalid token"
         )
 
-    expected = os.environ.get("MCP_AUTH_TOKEN")
-    if expected:
-        if not secrets.compare_digest(token, expected):
+    if os.environ.get("MCP_AUTH_TOKEN"):
+        if not token_matches(token):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid auth token"

@@ -1,9 +1,18 @@
+import asyncio
 import os
 import re
-import sys
-import glob
+import shutil
 import subprocess
+import sys
+import tempfile
 from typing import Tuple, List, Dict, Optional
+
+# The only variables that generated code can see. Everything else, such as DATABASE_URL, ENCRYPTION_KEY
+# and the LLM keys, stays with the server.
+VISIBLE_ENV = {
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+    "LANG", "LC_ALL", "PROGRAMFILES", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+}
 
 # Patterns for identifying test files
 TEST_FILE_PATTERNS = [
@@ -93,8 +102,6 @@ def synthesize_smoke_test_if_missing(workspace_dir: str, generated_files: Dict[s
     file that genuinely verifies the generated assets (HTML structure, JS parsing, exports).
     Returns relative path of created test file, or None.
     """
-    has_html = any(f.endswith(".html") for f in generated_files.keys())
-    has_js = any(f.endswith(".js") for f in generated_files.keys())
     has_py = any(f.endswith(".py") for f in generated_files.keys())
 
     tests_dir = os.path.join(workspace_dir, "tests")
@@ -120,7 +127,7 @@ if __name__ == '__main__':
         return "tests/test_smoke.py"
 
     # Default to Node/JS smoke test for web/frontend tasks
-    test_path = os.path.join(tests_dir, "smoke.test.js")
+    test_path = os.path.join(tests_dir, "smoke.test.cjs")
     code = '''const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
@@ -197,19 +204,30 @@ try {
 '''
     with open(test_path, "w", encoding="utf-8") as f:
         f.write(code)
-    return "tests/smoke.test.js"
+    return "tests/smoke.test.cjs"
+
+
+def clean_env(home: str) -> Dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k.upper() in VISIBLE_ENV}
+    env.update({"HOME": home, "USERPROFILE": home, "CI": "true", "PYTHONDONTWRITEBYTECODE": "1"})
+    return env
 
 
 def execute_test_command(cmd: List[str], cwd: str, timeout: int = 45) -> Tuple[int, str]:
     """Run a test command with timeout, capturing stdout and stderr combined."""
+    # On Windows npm is npm.cmd, which only the full path finds.
+    cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     try:
         proc = subprocess.run(
             cmd,
             cwd=cwd,
+            env=clean_env(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
-            shell=True if sys.platform == "win32" else False
         )
         output = proc.stdout
         if proc.stderr:
@@ -253,6 +271,8 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
 
     all_outputs = []
     has_failures = False
+    ran_npm = False
+    ran_any = False
 
     # 1. If package.json has test script, try npm test
     pkg_json = os.path.join(workspace_dir, "package.json")
@@ -262,28 +282,34 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
                 content = f.read()
             if '"test"' in content and 'no test specified' not in content:
                 code, out = execute_test_command(["npm", "test"], cwd=workspace_dir)
+                ran_npm = ran_any = True
                 all_outputs.append(f"=== npm test ===\n{out}")
                 if code != 0:
                     has_failures = True
         except Exception as e:
             all_outputs.append(f"npm test check error: {e}")
-
-    # 2. Run Node.js tests
-    js_tests = [tf for tf in test_files if tf.endswith((".js", ".mjs", ".cjs"))]
-    for tf in js_tests:
-        # First try node built-in test runner or direct node execution
-        code, out = execute_test_command(["node", tf], cwd=workspace_dir)
-        all_outputs.append(f"=== node {tf} ===\n{out}")
-        if code != 0:
             has_failures = True
 
-    # 3. Run Python tests
+    # 2. Run JavaScript tests directly when the project has no test script of its own
+    if not ran_npm:
+        for tf in (tf for tf in test_files if tf.endswith((".js", ".mjs", ".cjs"))):
+            code, out = execute_test_command(["node", "--test", tf], cwd=workspace_dir)
+            all_outputs.append(f"=== node --test {tf} ===\n{out}")
+            ran_any = True
+            if code != 0:
+                has_failures = True
+
+    # 3. Run Python tests. pytest also runs unittest classes, and it fails when it finds no test.
     py_tests = [tf for tf in test_files if tf.endswith(".py")]
     if py_tests:
-        code, out = execute_test_command([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=workspace_dir)
-        all_outputs.append(f"=== python unittest ===\n{out}")
+        code, out = execute_test_command([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *py_tests], cwd=workspace_dir)
+        all_outputs.append(f"=== pytest ===\n{out}")
+        ran_any = True
         if code != 0:
             has_failures = True
+
+    if not ran_any:
+        return False, "FAILED: Test files exist, but none could be run: " + ", ".join(test_files)
 
     full_output = "\n\n".join(all_outputs)
     
@@ -293,47 +319,40 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
     return True, f"ALL TESTS PASSED (Zero failures across {len(test_files)} test files):\n\n{full_output}"
 
 
-async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str]) -> Tuple[bool, str]:
-    """
-    Main entry point for QA Agent to verify task code before merging.
-    1. Ensures tests exist or synthesizes a smoke test.
-    2. Inspects test quality (rejecting fake/empty tests).
-    3. Runs the test suite against the checked-out branch.
-    """
-    # 1. Check if any written files were test files
-    written_test_files = [k for k in files_written.keys() if is_test_file(k)]
-    
-    # If the task produced code but no test files, synthesize an appropriate smoke test
-    if not written_test_files:
-        synthesized = synthesize_smoke_test_if_missing(workspace_dir, files_written)
-        if synthesized:
-            print(f"QA Agent: Synthesized smoke test at {synthesized} for verification.")
+def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, str]]) -> Tuple[bool, str]:
+    """Run the tests in a copy without .git, so generated code cannot change what gets committed next."""
+    with tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
+        copy = os.path.join(tmp, "repo")
+        shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
 
-    # 2. Run full test suite
-    passed, output = run_test_suite(workspace_dir)
-    return passed, output
+        if files_written is None:
+            if not find_test_files_in_dir(copy):
+                return True, "The repository has no tests yet, so there is nothing to check."
+        else:
+            written_tests = {k: v for k, v in files_written.items() if is_test_file(k)}
+            for name, code in written_tests.items():
+                is_valid, reason = inspect_test_content(code)
+                if not is_valid:
+                    return False, f"FAILED: {name}: {reason}"
+            if not written_tests:
+                synthesize_smoke_test_if_missing(copy, files_written)
+        return run_test_suite(copy)
+
+
+async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str]) -> Tuple[bool, str]:
+    """Check the tests that a task wrote, then run the whole suite against its branch."""
+    return await asyncio.to_thread(_run_in_copy, workspace_dir, files_written)
 
 
 async def check_cascading_dependency_health(workspace_dir: str, depends_on_id: int) -> Tuple[bool, str]:
     """
-    Cascading failure containment:
-    Before dispatching a task whose depends_on task merged, re-verify that current main
-    still passes all tests. This prevents broken combined code from cascading into new tasks.
+    Before starting a task whose dependency was merged, check that the default branch still passes its tests.
+    This keeps one broken merge from spreading into the tasks that build on it.
     """
-    print(f"QA Agent: Running Cascading Failure Containment check for Dependency Task #{depends_on_id} on main...")
-    
-    # Sync workspace to latest main
-    subprocess.run(["git", "fetch", "origin", "main"], cwd=workspace_dir, check=False)
-    subprocess.run(["git", "checkout", "-f", "-B", "main", "origin/main"], cwd=workspace_dir, check=False)
-    subprocess.run(["git", "pull", "origin", "main"], cwd=workspace_dir, check=False)
-    
-    passed, output = run_test_suite(workspace_dir)
-    if not passed:
-        return False, (
-            f"CASCADING FAILURE CONTAINMENT BLOCKED DISPATCH:\n"
-            f"Dependency Task #{depends_on_id} merged code is failing tests on current main branch.\n"
-            f"Halting task dispatch until main is fixed.\n\n"
-            f"Test Output on main:\n{output}"
-        )
-    
-    return True, "Dependency verified: main branch tests passed cleanly."
+    passed, output = await asyncio.to_thread(_run_in_copy, workspace_dir, None)
+    if passed:
+        return True, output
+    return False, (
+        f"Not started: the default branch fails its tests after task #{depends_on_id}.\n"
+        f"Fix the branch, then retry this task.\n\n{output}"
+    )

@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import litellm
 
 # Disable litellm telemetry for privacy
@@ -26,6 +27,22 @@ from typing import Optional, Union, Tuple
 
 # Logger
 logger = logging.getLogger("orchestrator.pm_llm")
+
+LLM_TIMEOUT_SECONDS = 180
+
+
+async def call_llm(messages: list[dict], **options):
+    """Call the LLM in a thread, so the server keeps answering while it waits."""
+    return await asyncio.to_thread(_call_pm_llm, messages, **options)
+
+
+def parse_json_reply(text: str) -> dict:
+    """Read a JSON object from a reply, with or without a Markdown code fence around it."""
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        raise ValueError("The reply contains no JSON object.")
+    return json.loads(match.group(0))
+
 
 def _normalize_openrouter_model(model_name: Optional[str], default_model: str) -> str:
     """Ensures model names for OpenRouter include the openrouter/ prefix for litellm."""
@@ -75,7 +92,7 @@ def _call_pm_llm(
 
     excluded = (exclude_provider or "").strip().lower()
 
-    kwargs = {"messages": messages}
+    kwargs = {"messages": messages, "timeout": LLM_TIMEOUT_SECONDS}
     if require_json:
         kwargs["response_format"] = {"type": "json_object"}
 
@@ -88,7 +105,6 @@ def _call_pm_llm(
                 model=model_name,
                 api_base=primary_url,
                 api_key="sk-dummy",
-                timeout=15,
                 **kwargs
             )
             content = response.choices[0].message.content
@@ -203,7 +219,7 @@ async def check_openrouter_health() -> dict:
                 + f"Configured Model: {model_name} (via {env_var_name})\n"
                 + f"Reported Error: {err_str}\n\n"
                 + "CRITICAL NOTICE: Free-tier model IDs on OpenRouter change, rotate, or deprecate frequently.\n"
-                + f"Please verify active free models at: https://openrouter.ai/models?max_price=0\n"
+                + "Please verify active free models at: https://openrouter.ai/models?max_price=0\n"
                 + f"and update {env_var_name} in your environment variables or Render dashboard.\n"
                 + "!" * 80 + "\n"
             )
@@ -252,14 +268,7 @@ Feature to Decompose:
     raw_response = _call_pm_llm(messages, require_json=True)
     
     try:
-        # LLMs sometimes wrap json in markdown block
-        clean_json = raw_response.strip()
-        if clean_json.startswith("```json"):
-            clean_json = clean_json[7:-3].strip()
-        elif clean_json.startswith("```"):
-            clean_json = clean_json[3:-3].strip()
-            
-        data = json.loads(clean_json)
+        data = parse_json_reply(raw_response)
         return data.get("tasks", [])
     except Exception as e:
         print(f"PM LLM: Failed to parse JSON response: {e}\nRaw Response: {raw_response}")
