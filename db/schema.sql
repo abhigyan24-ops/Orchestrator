@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     title           TEXT NOT NULL,
     category        TEXT NOT NULL,
     description     TEXT,
+    brief           TEXT,
+    acceptance_criteria TEXT,
+    complexity_score INTEGER NOT NULL DEFAULT 1,
     status          TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN (
                         'pending', 'ready', 'blocked',
@@ -48,6 +51,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_branch     TEXT DEFAULT 'main',
     pr_url          TEXT,
     result_summary  TEXT,
+    partial_summary TEXT,
+    working_branch  TEXT,
     retry_count     INTEGER NOT NULL DEFAULT 0,
     worker_provider TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),

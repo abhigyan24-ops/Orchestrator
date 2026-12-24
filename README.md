@@ -92,8 +92,8 @@ Worker and Sentinel use **separate models** on each provider so cross-model code
 
 ```bash
 # 1. Clone and create virtual environment
-git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git
-cd orchestrator
+git clone https://github.com/abhigyan24-ops/Orchestrator.git
+cd Orchestrator
 python -m venv .venv
 source .venv/Scripts/activate   # Windows
 # source .venv/bin/activate     # macOS / Linux
@@ -120,7 +120,7 @@ The dashboard is at `http://localhost:8000/dashboard`.
 
 ## Running Tests
 
-Tests run against a real Postgres instance (defined by `TEST_DATABASE_URL` in `.env`).
+Tests run against a real Postgres database, set by `TEST_DATABASE_URL`. **Use an empty throwaway database: the tests drop and recreate its `public` schema.** Without the variable, the database tests are skipped.
 
 ```bash
 pytest tests/ -v
@@ -159,12 +159,12 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 
 | Variable | Required | Description |
 |---|---|---|
-| `DATABASE_URL` | ✅ | PostgreSQL connection string |
-| `ENCRYPTION_KEY` | ✅ | Fernet key — generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `MCP_AUTH_TOKEN` | ✅ | Bearer token for MCP client auth — generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
-| `DASHBOARD_USERNAME` | ✅ | HTTP Basic Auth username for `/dashboard` |
-| `DASHBOARD_PASSWORD` | ✅ | HTTP Basic Auth password for `/dashboard` |
-| `FALLBACK_PM_KEY` | ✅ | Free Groq API key ([console.groq.com](https://console.groq.com)) |
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `ENCRYPTION_KEY` | Yes | Fernet key — generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
+| `MCP_AUTH_TOKEN` | Yes | Bearer token for MCP client auth — generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `DASHBOARD_USERNAME` | Yes | HTTP Basic Auth username for `/dashboard` |
+| `DASHBOARD_PASSWORD` | Yes | HTTP Basic Auth password for `/dashboard` |
+| `FALLBACK_PM_KEY` | Yes | Free Groq API key ([console.groq.com](https://console.groq.com)) |
 | `GEMINI_API_KEY` | Optional | Free Google AI Studio key |
 | `OPENROUTER_API_KEY` | Optional | Free OpenRouter key |
 | `DISCORD_WEBHOOK_URL` | Optional | Discord webhook for Sentinel alerts |
@@ -184,9 +184,9 @@ The Sentinel runs as a background loop alongside the server. It polls every `SEN
 3. **Systemic Failure Detection** — If a project accumulates ≥ 3 `failed`/`tests_failed` tasks within 24 hours, the Sentinel synthesizes a root-cause summary and fires a critical alert.
 
 Dashboard indicators:
-- 🟠 **Stalled** column — tasks stuck beyond the stall threshold
-- 🟢 **Worker badge** — which LLM provider generated the code
-- 🔁 **Retry badge** — number of Sentinel-triggered retries (shown only when > 0)
+- **Stalled** column — tasks stuck beyond the stall threshold
+- **Worker badge** — which LLM provider generated the code
+- **Retry badge** — number of Sentinel-triggered retries (shown only when > 0)
 
 ---
 

@@ -23,7 +23,7 @@ async def test_task_assigned_completed_unblocks_dependent(db_conn: Connection):
     assert t == "antigravity"
     assert m == "gemini-2.5-pro"
     
-    assigned_task1 = await get_next_task("test_proj", t, m, conn=db_conn)
+    assigned_task1 = await get_next_task("test_proj", t, [m], conn=db_conn)
     assert assigned_task1.id == task1.id
     assert assigned_task1.status == TaskStatus.IN_PROGRESS
     assert assigned_task1.assigned_tool == t
@@ -57,7 +57,7 @@ async def test_quota_exhaustion_api_based(db_conn: Connection):
     
     task1 = await add_task("test_proj", "Task 1", "frontend", conn=db_conn)
     t, m = await pick_tool("frontend", conn=db_conn)
-    assigned = await get_next_task("test_proj", t, m, conn=db_conn)
+    assigned = await get_next_task("test_proj", t, [m], conn=db_conn)
     
     # Report quota exceeded
     msg = await report_progress(assigned.id, success=False, summary="", quota_exceeded=True, conn=db_conn)
@@ -76,7 +76,7 @@ async def test_quota_exhaustion_ide_native(db_conn: Connection):
     """Test quota exhaustion with IDE-native (or missing api_credentials), expecting wait message."""
     task1 = await add_task("test_proj", "Task 1", "frontend", conn=db_conn)
     t, m = await pick_tool("frontend", conn=db_conn)
-    assigned = await get_next_task("test_proj", t, m, conn=db_conn)
+    assigned = await get_next_task("test_proj", t, [m], conn=db_conn)
     
     # Report quota exceeded (no api_credentials inserted)
     msg = await report_progress(assigned.id, success=False, summary="", quota_exceeded=True, reset_hint_hours=12.0, conn=db_conn)

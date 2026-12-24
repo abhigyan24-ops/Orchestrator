@@ -67,6 +67,5 @@ async def rotate_credential(
 ) -> Optional[ApiCredential]:
     """Find the next available credential for a tool, and return it.
     Returns None if all credentials for this tool are exhausted.
-    (This is essentially an alias for get_next_credential but explicitly for the rotation flow).
     """
-    return await get_next_credential(tool_name, conn, user_id=user_id)
+    return await get_next_credential(tool_name, user_id=user_id, conn=conn)
