@@ -84,7 +84,7 @@ STRENGTH = [
 ]
 NOT_FOR_CODE = re.compile(
     r"embed|whisper|tts|guard|moderation|orpheus|image|audio|ocr|vision|-vl|omni|robotics|live|toolcall|voxtral|"
-    r"moondream|llava|transcri|translat|clip|video|detect|decision|decider|pii|gliner|cosmos|calibration|starcoder|imagen|veo|lyria|aqa|computer-use", re.I
+    r"moondream|llava|transcri|translat|clip|video|detect|decision|decider|pii|gliner|cosmos|calibration|starcoder|imagen|veo|lyria|aqa|computer-use|banana", re.I
 )
 
 
@@ -111,6 +111,7 @@ class Router:
         self._lock = asyncio.Lock()
         self._resting: dict[str, tuple[float, str]] = {}   # model or provider id -> (until, reason)
         self._strikes: dict[str, int] = {}
+        self._slow_until: dict[str, float] = {}            # provider -> until when its models are asked last
         self._record: dict[str, tuple[int, int]] = {}      # model id -> (passed, tried)
         self._calls: dict[str, deque] = defaultdict(deque) # model or provider id -> times of the calls of the last 24 hours
 
@@ -283,7 +284,8 @@ class Router:
 
         def order(m: Model):
             fit = -abs(self.score(m) - 6.3) if light else self.score(m)
-            return (m.id in last, -(fit + (1.2 if m.family in likes else 0) - self.pressure(m)), m.id)
+            slow = self._slow_until.get(m.provider, 0) > time.monotonic()
+            return (m.id in last, slow, -(fit + (1.2 if m.family in likes else 0) - self.pressure(m)), m.id)
         return sorted(models, key=order)
 
     def prompt_budget(self) -> int:
@@ -296,10 +298,16 @@ class Router:
 
     def succeeded(self, model: Model) -> None:
         self._strikes.pop(model.id, None)
+        self._slow_until.pop(model.provider, None)
 
     def failed(self, model: Model, status: int, message: str, retry_after: Optional[float]) -> None:
         """Decide how long a model stays out after an error."""
         self._strikes[model.id] = strikes = self._strikes.get(model.id, 0) + 1
+        if status == 408 or "timed out" in message.lower() or "timeout" in message.lower():
+            # An overloaded provider lets every request hang, whichever model it is for. Waiting costs more than a limit.
+            self.rest(model.id, min(3600, 900 * strikes), "It did not answer in time")
+            self._slow_until[model.provider] = time.monotonic() + 900
+            return
         if status == 429 and re.search(r"limit: 0(?![.\d])", message):
             self.rest(model.id, 24 * 3600, "The free plan does not include this model")
         elif status == 429:

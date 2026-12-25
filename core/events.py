@@ -9,7 +9,7 @@ from typing import Iterator, Optional
 
 from asyncpg import Connection
 
-from db.connection import transaction
+from db.connection import after_commit, transaction
 
 MAX_DETAIL = 60_000
 
@@ -44,7 +44,7 @@ async def wait_for_change(since: int, timeout: float) -> int:
         if _version == since:
             try:
                 await asyncio.wait_for(listener.wait(), timeout)
-                await asyncio.sleep(0.2)  # the change is committed just after it is signalled
+                await asyncio.sleep(0.2)  # several changes often come together
             except asyncio.TimeoutError:
                 pass
     return _version
@@ -60,7 +60,8 @@ async def record(task_id: int, kind: str, message: str, detail: str = "", conn: 
             "INSERT INTO task_events (task_id, kind, message, detail) VALUES ($1, $2, $3, $4)",
             task_id, kind, message, detail or None,
         )
-    changed()
+        # A worker that looks before the change is saved would find nothing and go back to sleep.
+        after_commit(changed)
 
 
 async def history(task_id: int) -> list[dict]:

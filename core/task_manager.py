@@ -466,7 +466,7 @@ async def retry_task(task_id: int) -> None:
         waiting = await c.fetchval(
             "SELECT COUNT(*) FROM task_dependencies d JOIN tasks p ON p.id = d.depends_on_id WHERE d.task_id = $1 AND p.status <> 'done'",
             task_id)
-        await c.execute("UPDATE tasks SET recoveries = 0, retry_count = 0 WHERE id = $1", task_id)
+        await c.execute("UPDATE tasks SET recoveries = 0, retry_count = 0, result_summary = NULL WHERE id = $1", task_id)
         await update_task_status(task_id, "blocked" if waiting else "ready", note="Queued again by you", conn=c)
 
 

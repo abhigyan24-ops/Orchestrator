@@ -134,6 +134,15 @@ def test_one_refused_key_rests_the_whole_provider():
     assert r.candidates()[0] == STRONG
 
 
+def test_a_provider_that_hangs_is_asked_last_for_a_while():
+    twin = Model("nvidia", "moonshotai/kimi-k3")
+    r = make(STRONG, twin, OTHER)
+    r.failed(STRONG, 408, "litellm.Timeout: Connection timed out after None seconds.", None)
+    assert r.candidates() == [OTHER, twin]
+    r.succeeded(twin)
+    assert r.candidates()[0] == twin
+
+
 def test_work_is_spread_over_the_providers():
     models = [Model(p, n, 100_000) for p, n in (("nvidia", "glm-5"), ("gemini", "gemini-3.8-flash"), ("groq", "gpt-oss-120b"), ("mistral", "devstral-2"))]
     r, used = make(*models), []

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 import asyncpg
 
 _pool: asyncpg.Pool | None = None
+_after_commit: ContextVar[list[Callable[[], None]] | None] = ContextVar("after_commit", default=None)
 
 
 async def init_pool(dsn: str | None = None, **kwargs) -> asyncpg.Pool:
@@ -80,8 +82,24 @@ async def transaction(conn: asyncpg.Connection | None = None) -> AsyncIterator[a
         async with conn.transaction():
             yield conn
     else:
-        async with get_connection() as c, c.transaction():
-            yield c
+        waiting: list[Callable[[], None]] = []
+        token = _after_commit.set(waiting)
+        try:
+            async with get_connection() as c, c.transaction():
+                yield c
+        finally:
+            _after_commit.reset(token)
+        for callback in waiting:
+            callback()
+
+
+def after_commit(callback: Callable[[], None]) -> None:
+    """Run the callback once the open transaction is saved, and not at all if it fails. Without a transaction it runs now."""
+    waiting = _after_commit.get()
+    if waiting is None:
+        callback()
+    elif callback not in waiting:
+        waiting.append(callback)
 
 
 async def apply_schema(conn: asyncpg.Connection | None = None) -> list[str]:

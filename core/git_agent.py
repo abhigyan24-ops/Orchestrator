@@ -106,6 +106,17 @@ class GitAgent:
             return
         self.base_branch = await self._git("rev-parse", "--abbrev-ref", "HEAD")
 
+    async def check_write_access(self):
+        """Ask GitHub whether the token may push, before any model quota is spent. Nothing is uploaded."""
+        try:
+            await self._git("push", "--dry-run", "origin", "HEAD:refs/heads/swarm/access-check")
+        except RuntimeError as e:
+            if "403" not in str(e) and "denied" not in str(e).lower():
+                raise
+            raise RuntimeError(
+                f"The GitHub token may not write to {self.owner}/{self.repo}. Edit the token on GitHub: select this repository, "
+                "and set Contents and Pull requests to 'Read and write'. Then let the team try again.") from None
+
     async def create_branch(self, branch_name: str):
         """Create a branch from the latest default branch, dropping anything left in the working copy."""
         await self._git("fetch", "origin", self.base_branch)

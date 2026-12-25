@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from core import sentinel, settings, swarm, task_manager, workers
+from core import pm_llm, sentinel, settings, swarm, task_manager, workers
 from core.models import TaskStatus
 from core.pm_llm import NoModelAvailable, Reply
 from core.router import Model, router
@@ -330,6 +330,49 @@ async def test_an_old_database_is_updated_in_place(db_pool):
         assert await apply_schema(c) == []
     await task_manager.report_progress(1, True, "ok")
     assert (await task_manager.get_task(2)).status == TaskStatus.READY
+
+
+@pytest.mark.asyncio
+async def test_the_signal_comes_after_the_change_is_saved(db_pool):
+    """A worker that looks too early finds nothing and sleeps for a minute."""
+    from core import events
+    from db.connection import transaction
+    with events.listen() as signal:
+        async with transaction() as c:
+            task = await task_manager.add_task("p", "T", "backend", repo_url=URL, conn=c)
+            assert not signal.is_set()
+        assert signal.is_set()
+        signal.clear()
+        with pytest.raises(ZeroDivisionError):
+            async with transaction() as c:
+                await events.record(task.id, "status", "never saved", conn=c)
+                1 / 0
+        assert not signal.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_read_only_token_is_noticed_before_any_model_is_asked(bench, monkeypatch):
+    real = LocalGitHub._git
+    async def refuse(self, *args, **kwargs):
+        if args[0] == "push":
+            raise RuntimeError("git push failed: remote: Permission to someone/demo.git denied to someone. error: 403")
+        return await real(self, *args, **kwargs)
+    monkeypatch.setattr(LocalGitHub, "_git", refuse)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.FAILED and "Read and write" in task.result_summary
+    async with task_manager.get_connection() as c:
+        assert not await c.fetchval("SELECT COUNT(*) FROM task_events WHERE kind = 'code'")
+
+
+@pytest.mark.asyncio
+async def test_a_vague_request_gets_a_question_back(monkeypatch):
+    from types import SimpleNamespace
+    async def answer(*args, **kwargs):
+        return SimpleNamespace(text='{"tasks": [], "question": "Should it be faster or easier to use?"}')
+    monkeypatch.setattr(pm_llm, "call_llm", answer)
+    with pytest.raises(ValueError, match="needs more detail. Should it be faster"):
+        await pm_llm.decompose_feature("p", "Make it better", "")
 
 
 # ---- The API ----

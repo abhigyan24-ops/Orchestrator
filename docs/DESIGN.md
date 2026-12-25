@@ -32,7 +32,9 @@ In many multi-agent systems a "manager" model reads every message and decides ev
 
 Everything a manager would normally do between the steps is ordinary code and costs no tokens: choosing the next task, waiting for dependencies, counting attempts, picking a model, running tests, deciding whether to merge.
 
-Each step also gets only what it needs. A developer sees the chosen files, not the conversation of the others. A reviewer sees the task and the diff. The original request travels with every task, because a head that forgets a condition would otherwise go unnoticed.
+Each step also gets only what it needs. A developer sees the chosen files, not the conversation of the others. A reviewer sees the task and the diff. If a request does not say what should change, the head asks a question instead of inventing work.
+
+The original request travels with every task, because a head that forgets a condition would otherwise go unnoticed.
 
 ## From a task to a merge
 
@@ -83,7 +85,7 @@ A person decides in these cases, even if everything passed:
 
 The preferences differ per role on purpose, so the quotas of all providers are used side by side. They are not a benchmark. Results outweigh them soon.
 
-**Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A refused key puts the whole provider to rest. When every model rests, the task waits and comes back by itself.
+**Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A provider that lets a request hang is asked last for 15 minutes. A refused key puts the whole provider to rest. When every model rests, the task waits and comes back by itself.
 
 The quotas in the code are estimates that only spread the work. The real limit is whatever the provider answers.
 
@@ -103,6 +105,7 @@ Models answer with small search-and-replace blocks, or with whole new files ([co
 
 The state lives in PostgreSQL, not in memory.
 
+- The GitHub token is checked for write access before any model is asked.
 - A worker claims a task with a random token and renews the claim while it works. If the server dies, the claim runs out and the task goes back to the queue. After three lost runs it is marked as failed.
 - Every later write checks that token. A worker that lost its task, for example because you cancelled it, cannot merge any more.
 - One repository is worked on by one worker at a time, so tasks do not collide.

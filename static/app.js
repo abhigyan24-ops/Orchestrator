@@ -540,7 +540,7 @@ $('swarm').addEventListener('click', run(async () => {
     const on = !board.swarm_enabled;
     await post('/swarm/toggle', { enabled: on });
     board = await api('/board');
-    toast(on ? 'The team starts working.' : 'The team stops. Open tasks go back to the queue.');
+    toast(on ? 'The team starts working.' : 'The team takes no new tasks. What it is working on now is still finished.');
     await draw();
 }));
 $('drawer').addEventListener('close', () => { if (String(openTask) === $('drawer').dataset.id && !$('drawer').open) openTask = null; });

@@ -223,6 +223,7 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
     await router.ready()
 
     await run.git.clone_repo()
+    await run.git.check_write_access()
     healthy, base_output = await check_default_branch(folder)
     await run.step("tests", "The default branch passes its tests" if healthy else "The default branch fails its tests", base_output)
     if not healthy and task.dependencies:
