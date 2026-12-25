@@ -378,6 +378,17 @@ async def test_a_vague_request_gets_a_question_back(monkeypatch):
 # ---- The API ----
 
 @pytest.mark.asyncio
+async def test_a_change_while_the_board_is_read_is_not_missed(db_pool, monkeypatch):
+    from api import routes
+    from core import events
+    async def change_meanwhile(name):
+        events.changed()
+        return True
+    monkeypatch.setattr(settings, "get", change_meanwhile)
+    assert (await routes.get_board())["version"] < events.version()
+
+
+@pytest.mark.asyncio
 async def test_the_api(db_pool, monkeypatch):
     import httpx
     from app import app

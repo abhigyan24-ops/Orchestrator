@@ -104,6 +104,8 @@ def _check_repo(repo_url: Optional[str]) -> None:
 @router.get("/board")
 async def get_board():
     """Everything the control room shows on its main page."""
+    # Read before the data. A change in between then makes the page ask again, and never leaves it with old data.
+    version = events.version()
     async with get_connection() as conn:
         tasks = await conn.fetch(f"""
             SELECT * FROM ({WITH_DEPENDENCIES}) t
@@ -116,7 +118,7 @@ async def get_board():
         """)
     hidden = ("claim_token", "result_summary", "description", "brief", "acceptance_criteria", "partial_summary")
     return {
-        "version": events.version(),
+        "version": version,
         "tasks": [{k: v for k, v in dict(t).items() if k not in hidden} for t in tasks],
         "latest": {r["task_id"]: {"message": r["message"], "at": r["created_at"]} for r in latest},
         "at_work": list(pm_llm.at_work.values()),
