@@ -39,7 +39,7 @@ class Models:
 
     async def __call__(self, messages, role, **options):
         self.roles.append(role)
-        if role in ("backend", "frontend", "fixer"):
+        if role in ("backend", "frontend", "docs", "fixer"):
             role = "developer"
         self.prompts[role].append(messages[-1]["content"])
         self.options.append((role, options))
@@ -78,9 +78,9 @@ def bench(tmp_path, monkeypatch, db_pool):
             monkeypatch.setattr(swarm, "call_llm", self.models)
             monkeypatch.setattr(sentinel, "call_llm", self.models)
 
-        async def run(self, **fields):
+        async def run(self, category="backend", **fields):
             fields = {"description": "Add mul(a, b) that multiplies.", "repo_url": URL} | fields
-            task = await task_manager.add_task("p", "Add mul", "backend", **fields)
+            task = await task_manager.add_task("p", "Add mul", category, **fields)
             claimed = await task_manager.claim_for_swarm()
             assert claimed and claimed[0] == task.id
             await swarm.execute_task_with_swarm(*claimed)
@@ -259,6 +259,14 @@ async def test_sensitive_code_gets_a_security_review(bench, security, status):
     bench.play([GOOD.replace("def mul", "PASSWORD_ROUNDS = 12\n\n\ndef mul", 1), "Nothing."], security=[security])
     assert (await bench.run()).status.value == status
     assert "security" in bench.models.roles
+
+
+@pytest.mark.asyncio
+async def test_the_technical_writer_leaves_the_code_alone(bench):
+    bench.play([GOOD, "```markdown README.md\n# Demo\n```"])
+    task = await bench.run(category="docs")
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert "mul" not in bench.show("app.py") and bench.show("README.md") == "# Demo"
 
 
 # ---- The queue ----

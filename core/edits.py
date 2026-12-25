@@ -37,6 +37,9 @@ class Change:
     delete: bool = False
 
 
+MARKER = re.compile(r"^(<{6,}|>{6,})( |$)", re.M)
+
+
 def safe_path(filepath: str) -> str:
     """The path inside the repository, or ValueError. The model chooses these names, so they are not trusted."""
     path = PurePosixPath(filepath.replace("\\", "/"))
@@ -163,6 +166,10 @@ def apply_changes(root: str, changes: list[Change], shown: set[str]) -> dict[str
             result[change.path] = old
         else:
             result[change.path] = change.content
+    for path, text in result.items():
+        # A marker the model misplaced. Files that had such lines before, like a guide to git, may keep them.
+        if text and MARKER.search(text) and not MARKER.search(read_text(root, path) or ""):
+            raise EditError(f"{path} would contain a leftover <<<<<<< or >>>>>>> line. Use the markers only around SEARCH and REPLACE.")
     for path, text in result.items():
         full = _inside(root, path)
         if text is None:

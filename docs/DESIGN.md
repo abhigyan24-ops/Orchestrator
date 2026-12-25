@@ -94,6 +94,8 @@ Models answer with small search-and-replace blocks, or with whole new files ([co
 - it would overwrite a file the model has not seen
 - a path leaves the repository or points into `.git`
 - the answer was cut off
+- a search-and-replace marker would be left in the file
+- a documentation task would change code
 
 ## Nothing gets lost
 

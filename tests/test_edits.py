@@ -42,6 +42,7 @@ def test_windows_line_ends_are_kept(tmp_path):
     (edit("new.py", "x", "y"), "does not exist"),
     ("```python\nprint(1)\n```", "names its file"),
     ("```python app.py\nprint(1)\n", "cut off"),
+    ("```python new.py\nx = 1\n>>>>>>> ADD_CODES\n```", "leftover"),
     ("```python ../evil.py\nx = 1\n```", "outside"),
     ("```python .git/hooks/post-commit\nx\n```", "outside"),
     ("```python sub/.git/config\nx\n```", "outside"),

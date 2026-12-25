@@ -57,6 +57,8 @@ Name the files you need to read to do the task well: the ones to change, the one
 Answer with JSON only: {"files": ["path", ...], "plan": "two or three sentences"}. At most 8 files, only paths from the outline."""
 
 
+DOCUMENTS = (".md", ".mdx", ".rst", ".txt", ".adoc", "license")
+
 ANALYST_PROMPT = """You are the bug analyst. A colleague's change failed its tests or was rejected in review. Find the cause.
 Answer in at most 150 words: the cause, the file and the lines, and what exactly has to change. Say so if the test is wrong rather than
 the code. Do not write the complete code."""
@@ -267,6 +269,9 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
             changes = parse_changes(reply.text)
             for path in (c.path for c in changes):
                 run.before.setdefault(path, read_text(folder, path))
+            code = [c.path for c in changes if not c.path.lower().endswith(DOCUMENTS)]
+            if specialist == "docs" and code:
+                raise EditError(f"This task is about documentation only. Do not change {', '.join(code)}.")
             run.after |= apply_changes(folder, changes, run.shown)
         except ValueError as e:
             feedback = f"The answer could not be used: {e}"
