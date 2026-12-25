@@ -194,3 +194,72 @@ async def test_after_a_failure_another_provider_is_asked(db_conn, monkeypatch):
 
     monkeypatch.setattr(litellm, "completion", completion)
     assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")).model == SMALL and len(asked) == 2
+
+
+# ---- A second model when the first one takes long ----
+
+def play(monkeypatch, *models, after=0.05, **behaviour):
+    """Each model waits for some seconds, and then answers or fails. Returns the router and the names in the order they were asked."""
+    import time
+    r, asked = make(*models, monkeypatch=monkeypatch), []
+    monkeypatch.setattr(pm_llm, "BACKUP_AFTER_SECONDS", after)
+
+    def completion(model, **options):
+        name = next(n for n in behaviour if n in model)
+        asked.append(name)
+        seconds, result = behaviour[name]
+        time.sleep(seconds)
+        if isinstance(result, Exception):
+            raise result
+        return answer(result)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    return r, asked
+
+
+async def late_calls():
+    import asyncio
+    await asyncio.gather(*pm_llm._late, return_exceptions=True)
+    await asyncio.sleep(0)
+
+
+ASK = ([{"role": "user", "content": "hi"}], "head")
+
+
+async def test_a_slow_model_gets_company_and_both_calls_count(db_conn, monkeypatch):
+    twin = Model("nvidia", "moonshotai/kimi-k3", 100_000)
+    r, asked = play(monkeypatch, STRONG, twin, OTHER, glm=(0.6, "slow"), kimi=(0, "same provider"), gemini=(0, "fast"))
+    monkeypatch.setattr(r, "candidates", lambda *a, **k: [STRONG, twin, OTHER])
+    reply = await pm_llm.call_llm(*ASK)
+    assert (reply.text, asked) == ("fast", ["glm", "gemini"])          # another provider, not the twin
+    assert not pm_llm.at_work and len(pm_llm._late) == 1
+    assert r.used_today(STRONG)[0] == r.used_today(OTHER)[0] == 1
+    await late_calls()
+    assert not pm_llm._late
+    rows = await db_conn.fetch("SELECT provider, ok, prompt_tokens FROM llm_calls ORDER BY provider")
+    assert [tuple(x) for x in rows] == [("gemini", True, 10), ("nvidia", True, 10)]   # the late one is in the log, too
+
+
+async def test_a_quick_model_is_not_doubled(monkeypatch):
+    _, asked = play(monkeypatch, STRONG, OTHER, after=5, glm=(0, "quick"), gemini=(0, "x"))
+    assert (await pm_llm.call_llm(*ASK)).text == "quick" and asked == ["glm"]
+
+
+async def test_when_the_backup_fails_the_slow_answer_still_counts(monkeypatch):
+    _, asked = play(monkeypatch, STRONG, OTHER, glm=(0.4, "slow"), gemini=(0, Error(503)))
+    assert (await pm_llm.call_llm(*ASK)).text == "slow" and asked == ["glm", "gemini"] and not pm_llm._late
+
+
+async def test_a_time_out_of_the_late_model_is_still_noticed(monkeypatch):
+    r, _ = play(monkeypatch, STRONG, OTHER, glm=(0.3, Error(408, "timed out")), gemini=(0, "fast"))
+    assert (await pm_llm.call_llm(*ASK)).text == "fast"
+    await late_calls()
+    assert r.is_resting(STRONG)
+
+
+async def test_never_more_than_two_models_at_once(monkeypatch):
+    third = Model("mistral", "devstral-2", 100_000)
+    r, asked = play(monkeypatch, STRONG, OTHER, third, glm=(0.5, "a"), gemini=(0.5, "b"), devstral=(0, "c"))
+    monkeypatch.setattr(r, "candidates", lambda *a, **k: [STRONG, OTHER, third])
+    assert (await pm_llm.call_llm(*ASK)).text in "ab" and asked == ["glm", "gemini"]
+    await late_calls()

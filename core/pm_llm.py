@@ -21,9 +21,12 @@ litellm.suppress_debug_info = True
 LLM_TIMEOUT_SECONDS = 90      # overloaded models hang, and another provider is usually free
 ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
 MAX_MODELS_PER_CALL = 8
+BACKUP_AFTER_SECONDS = 20     # then a second provider is asked as well, and the first good answer counts
 
 # Who is thinking right now, for the control room: key -> {role, model, task_id}
 at_work: dict[object, dict] = {}
+# Calls that lost against a faster model. They run to their end, so that their cost and their errors are recorded.
+_late: set[asyncio.Task] = set()
 # The task a call belongs to, so that its cost shows up in the task's history.
 current_task: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("current_task", default=None)
 
@@ -112,46 +115,107 @@ async def _log(role: str, model: Model, started: float, usage=None, error: str =
         return None
 
 
+class _Failed(Exception):
+    """One model did not give a usable answer."""
+
+    def __init__(self, message: str, temporary: bool):
+        super().__init__(message)
+        self.temporary = temporary
+
+
+async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int) -> Reply:
+    """One call to one model. The router and the log learn how it went, even when nobody waits for the answer any more."""
+    started = time.monotonic()
+    try:
+        response = await asyncio.to_thread(_complete, model, messages, require_json, tokens)
+        text = response.choices[0].message.content
+        if not (text or "").strip():
+            raise ValueError("The model returned an empty answer.")
+    except Exception as e:
+        status = 413 if isinstance(e, litellm.ContextWindowExceededError) else int(getattr(e, "status_code", 0) or 0)
+        message = str(e)
+        router.failed(model, status, message, retry_after(e))
+        await _log(role, model, started, error=message)
+        print(f"LLM: {model.id} failed ({status or type(e).__name__}).")
+        raise _Failed(f"{model.id}: {message[:200]}", status in (0, 429) or status >= 500)
+    router.succeeded(model)
+    return Reply(text, model, await _log(role, model, started, getattr(response, "usage", None)))
+
+
+def _forget(call: asyncio.Task) -> None:
+    _late.discard(call)
+    if not call.cancelled():
+        call.exception()   # read, so that Python does not warn about it
+
+
 async def call_llm(
     messages: list[dict], role: str, require_json: bool = False, light: bool = False,
     avoid_family: str = "", last: tuple[str, ...] = (),
 ) -> Reply:
-    """Ask the best model that is free right now, and move on to the next one when it fails."""
+    """Ask the best model that is free right now, and move on to the next one when it fails.
+
+    A model that takes long gets company: a model of another provider is asked too, and the first good answer wins.
+    Never more than two at a time, and both count towards the quota.
+    """
     await router.ready()
     tokens = estimate_tokens(messages)
     needed = tokens + (1000 if light else ANSWER_TOKENS)
     candidates = router.candidates(needed, light, avoid_family, last, role)
     errors, temporary = [], router.next_free_in() is not None
-    waiting, troubles = list(candidates), Counter()
-    for _ in range(min(len(candidates), MAX_MODELS_PER_CALL)):
-        # After a failure another provider comes first, because models of one provider often fail together.
-        model = min(waiting, key=lambda m: troubles[m.provider])
+    waiting, troubles, asked = list(candidates), Counter(), 0
+    running: dict[asyncio.Task, Model] = {}
+    seats: dict[asyncio.Task, object] = {}
+    since: dict[asyncio.Task, float] = {}
+
+    def begin(model: Model) -> None:
+        nonlocal asked
+        asked += 1
         waiting.remove(model)
-        started = time.monotonic()
         router.started(model)
-        seat = object()
-        at_work[seat] = {"role": role, "model": model.id, "task_id": current_task.get()}
+        call = asyncio.create_task(_ask(model, messages, role, require_json, tokens))
+        running[call], seats[call], since[call] = model, object(), time.monotonic()
+        at_work[seats[call]] = {"role": role, "model": model.id, "task_id": current_task.get()}
         events.changed()
-        try:
-            response = await asyncio.to_thread(_complete, model, messages, require_json, tokens)
-            text = response.choices[0].message.content
-            if not (text or "").strip():
-                raise ValueError("The model returned an empty answer.")
-        except Exception as e:
-            status = 413 if isinstance(e, litellm.ContextWindowExceededError) else int(getattr(e, "status_code", 0) or 0)
-            message = str(e)
-            router.failed(model, status, message, retry_after(e))
-            troubles[model.provider] += 1
-            await _log(role, model, started, error=message)
-            errors.append(f"{model.id}: {message[:200]}")
-            temporary = temporary or status in (0, 429) or status >= 500
-            print(f"LLM: {model.id} failed ({status or type(e).__name__}). Trying the next model.")
-            continue
-        finally:
-            at_work.pop(seat, None)
-            events.changed()
-        router.succeeded(model)
-        return Reply(text, model, await _log(role, model, started, getattr(response, "usage", None)))
+
+    def leave(call: asyncio.Task) -> None:
+        running.pop(call)
+        at_work.pop(seats.pop(call), None)
+        events.changed()
+
+    def following() -> Optional[Model]:
+        # After a failure another provider comes first, because models of one provider often fail together.
+        busy = {m.provider for m in running.values()}
+        free = [m for m in waiting if m.provider not in busy]
+        return min(free, key=lambda m: troubles[m.provider]) if free and asked < MAX_MODELS_PER_CALL else None
+
+    try:
+        while True:
+            if not running:
+                if not (model := following()):
+                    break
+                begin(model)
+            patience = None
+            if len(running) == 1 and following():
+                patience = max(0.0, since[next(iter(running))] + BACKUP_AFTER_SECONDS - time.monotonic())
+            done, _ = await asyncio.wait(running, timeout=patience, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                print(f"LLM: {next(iter(running.values())).id} takes long. Asking another provider as well.")
+                begin(following())
+                continue
+            for call in done:
+                model = running[call]
+                leave(call)
+                try:
+                    return call.result()
+                except _Failed as e:
+                    troubles[model.provider] += 1
+                    errors.append(str(e))
+                    temporary = temporary or e.temporary
+    finally:
+        for call in list(running):
+            leave(call)
+            _late.add(call)
+            call.add_done_callback(_forget)
     if not candidates:
         errors.append(
             "no other model family is available" if avoid_family and router.candidates(needed, light)
@@ -206,6 +270,38 @@ async def decompose_feature(project_id: str, feature_description: str, project_c
         question = str(answer.get("question") or "").strip()
         raise ValueError(f"The project head needs more detail. {question or 'Say what should change, and how you will notice that it works.'}")
     return tasks
+
+
+TALK_PROMPT = HEAD_PROMPT[:HEAD_PROMPT.index("7. If the request")] + """7. Create no work that nobody asked for.
+
+You are talking with the person who wants the feature. Nothing is built before they approve your draft.
+- If you cannot tell what should change, or if a wrong guess would lead to the wrong feature, ask ONE short question with two or three
+  concrete suggestions that fit this repository, and return no tasks. Small open points do not need a question: decide, and say so in "reply".
+- Otherwise return the tasks.
+- If there is a current draft, answer only with what is different. "tasks" holds new tasks, and changed tasks with their "key" and
+  the changed fields. "remove" holds the keys of tasks that should go. Never repeat unchanged tasks. The person may have edited the
+  draft, so keep their wording unless they ask for something else.
+- If they only want to know something, answer in "reply" and change nothing.
+- "reply" is one to three short sentences in the language of the person, without Markdown.
+
+Answer with JSON only:
+{"reply": "what you say to the person", "question": "", "tasks": [{"key": "only for a task of the current draft", "title": "at most 80 characters",
+"category": "one of the categories", "brief": "what to build and where, 2 to 4 sentences", "acceptance_criteria": ["2 to 4 facts that can be checked"],
+"complexity_score": 1, "depends_on": ["keys or exact titles"]}], "remove": [], "order": ["all keys, only if the order should change"]}"""
+ENOUGH_QUESTIONS = 3
+
+
+async def talk_to_head(project_id: str, known: str, outline: str, conversation: str, draft: list[dict],
+                       questions: int = 0, last: tuple[str, ...] = ()) -> Reply:
+    """One turn of the conversation about a feature. The head sees the outline and a compact history, never the code."""
+    parts = [f"Project: {project_id}", f"What is known about the project:\n{known or 'Nothing yet.'}",
+             f"Repository outline:\n{outline or 'Not available.'}", f"Conversation:\n{conversation}"]
+    if draft:
+        parts.append(f"Current draft:\n{json.dumps(draft, ensure_ascii=False)}")
+    elif questions >= ENOUGH_QUESTIONS:
+        parts.append("You have asked enough questions. Make a plan now, and name your assumptions in \"reply\".")
+    return await call_llm([{"role": "system", "content": TALK_PROMPT}, {"role": "user", "content": "\n\n".join(parts)}],
+                          role="head", require_json=True, last=last)
 
 
 async def resolve_escalation(task_id: int, task_brief: str, current_state: str, blocker_description: str, project_context: str) -> str:

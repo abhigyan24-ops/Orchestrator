@@ -1,6 +1,7 @@
 """Whole swarm runs: real git, real tests and a real database. Only the models' answers and the GitHub API are played."""
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 
@@ -326,7 +327,7 @@ async def test_an_old_database_is_updated_in_place(db_pool):
             INSERT INTO tasks (project_id, title, category, status) VALUES ('old', 'Parent', 'db', 'ready');
             INSERT INTO tasks (project_id, title, category, status, depends_on) VALUES ('old', 'Child', 'db', 'blocked', 1);
         """)
-        assert len(await apply_schema(c)) == 3
+        assert len(await apply_schema(c)) == len(list(Path("db/migrations").glob("*.sql")))
         assert await apply_schema(c) == []
     await task_manager.report_progress(1, True, "ok")
     assert (await task_manager.get_task(2)).status == TaskStatus.READY

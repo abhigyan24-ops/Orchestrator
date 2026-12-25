@@ -1,12 +1,10 @@
-import asyncio
 import re
-import uuid
-from typing import Optional
+from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from db.connection import get_connection
-from core import context_manager, events, planner, pm_llm, settings, team
+from core import context_manager, events, planner, plans, pm_llm, settings, team
 from core.git_agent import GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
@@ -44,10 +42,35 @@ class TaskCreate(BaseModel):
     target_folder: Optional[str] = None
 
 
-class PlanFeatureRequest(BaseModel):
-    project_id: str = Field(min_length=1)
-    feature_description: str = Field(min_length=1)
+Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=plans.MAX_MESSAGE)]
+
+
+class PlanMessage(BaseModel):
+    text: Message
+
+
+class PlanStart(PlanMessage):
+    project_id: str = Field(min_length=1, max_length=200)
     repo_url: Optional[str] = None
+
+
+class DraftTask(BaseModel):
+    key: str = ""
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    category: Literal[team.CATEGORIES] = "general"
+    brief: str = Field(default="", max_length=4000)
+    acceptance_criteria: str = Field(default="", max_length=2000)
+    complexity_score: int = Field(default=2, ge=1, le=5)
+    depends_on: list[str] = []
+
+
+class DraftEdit(BaseModel):
+    version: int
+    tasks: list[DraftTask] = Field(max_length=planner.MAX_TASKS)
+
+
+class PlanApproval(BaseModel):
+    version: int
 
 
 DEFAULT_USER_ID = "owner"
@@ -121,6 +144,7 @@ async def get_board():
         "version": version,
         "tasks": [{k: v for k, v in dict(t).items() if k not in hidden} for t in tasks],
         "latest": {r["task_id"]: {"message": r["message"], "at": r["created_at"]} for r in latest},
+        "plans": await plans.open_plans(),
         "at_work": list(pm_llm.at_work.values()),
         "swarm_enabled": workers.enabled,
         "auto_merge": await settings.get("auto_merge"),
@@ -171,37 +195,67 @@ async def create_new_task(task: TaskCreate):
     return {"status": "success", "task": new_task.model_dump()}
 
 
-planning_jobs = {}
-_running_jobs = set()  # asyncio only keeps weak references to tasks
+# ---- Conversations with the project head ----
 
-
-async def background_plan_feature(job_id: str, req: PlanFeatureRequest):
+async def _plan(action):
+    """Run one step of a conversation, and answer with the status code that fits what went wrong."""
     try:
-        tasks = await planner.plan_feature(req.project_id, req.feature_description, req.repo_url)
-        planning_jobs[job_id] = {"status": "completed", "tasks": len(tasks)}
-    except Exception as e:
-        print(f"Background planning failed: {e}")
-        planning_jobs[job_id] = {"status": "failed", "error": str(e)}
+        return await action
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except plans.Conflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-@router.post("/plan_feature")
-async def api_plan_feature(req: PlanFeatureRequest):
-    """Start the AI PM to generate a list of tasks in the background."""
+
+@router.post("/plans")
+async def start_plan(req: PlanStart):
+    """Begin a conversation. The head answers in the background."""
     _check_repo(req.repo_url)
-    job_id = str(uuid.uuid4())
-    planning_jobs[job_id] = {"status": "processing"}
-    
-    job = asyncio.create_task(background_plan_feature(job_id, req))
-    _running_jobs.add(job)
-    job.add_done_callback(_running_jobs.discard)
-    
-    return {"status": "processing", "job_id": job_id}
+    return await plans.get(await plans.start(req.project_id, req.repo_url, req.text))
 
-@router.get("/plan_feature/{job_id}")
-async def get_plan_feature_status(job_id: str):
-    """Poll the status of a planning job."""
-    if job_id not in planning_jobs:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return planning_jobs[job_id]
+
+@router.get("/plans/{plan_id}")
+async def get_plan(plan_id: int):
+    return await _plan(plans.get(plan_id))
+
+
+@router.post("/plans/{plan_id}/messages")
+async def say_to_head(plan_id: int, req: PlanMessage):
+    await _plan(plans.say(plan_id, req.text))
+    return await _plan(plans.get(plan_id))
+
+
+@router.post("/plans/{plan_id}/again")
+async def ask_head_again(plan_id: int):
+    await _plan(plans.ask_again(plan_id))
+    return await _plan(plans.get(plan_id))
+
+
+@router.post("/plans/{plan_id}/stop")
+async def stop_head(plan_id: int):
+    await plans.stop(plan_id)
+    return await _plan(plans.get(plan_id))
+
+
+@router.put("/plans/{plan_id}/tasks")
+async def edit_draft(plan_id: int, req: DraftEdit):
+    await _plan(plans.save_tasks(plan_id, [t.model_dump() for t in req.tasks], req.version))
+    return await _plan(plans.get(plan_id))
+
+
+@router.post("/plans/{plan_id}/approve")
+async def approve_plan(plan_id: int, req: PlanApproval):
+    """Create the tasks. The version makes sure that the person approves the draft they are looking at."""
+    return {"tasks": [t.id for t in await _plan(plans.approve(plan_id, req.version))]}
+
+
+@router.delete("/plans/{plan_id}")
+async def delete_plan(plan_id: int):
+    await _plan(plans.delete(plan_id))
+    return {"status": "success"}
+
 
 class SwarmToggle(BaseModel):
     enabled: bool

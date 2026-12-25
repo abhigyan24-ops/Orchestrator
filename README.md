@@ -1,6 +1,6 @@
 # Multi-Agent Orchestrator MCP
 
-A software team made of free language models. You describe a feature, a project head splits it into tasks, and developers, testers, reviewers and bug fixers work on them. Each step goes to the model that fits it, so the free quotas of many providers are used side by side. Code is merged only when the tests pass and a model from another family has approved it.
+A software team made of free language models. You talk a feature over with a project head, who splits it into tasks, and developers, testers, reviewers and bug fixers work on them. Each step goes to the model that fits it, so the free quotas of many providers are used side by side. Code is merged only when the tests pass and a model from another family has approved it.
 
 It is also an [MCP](https://modelcontextprotocol.io/) server. Cursor, Claude Code, Antigravity, Kiro and other tools can take tasks from the same board and share the project notes.
 
@@ -10,7 +10,7 @@ It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) da
 
 ## How It Works
 
-1. **Plan.** The project head reads an outline of the repository and splits the feature into at most 10 tasks with an order, a difficulty and a specialist.
+1. **Plan.** You describe a feature. The project head reads an outline of the repository, asks when something is unclear, and drafts at most 10 tasks with an order, a difficulty and a specialist. You edit the draft or ask for changes in words. The team starts only after you approve it.
 2. **Write.** A scout picks the files. A frontend, backend, database or cloud developer writes the change and its tests. Easy tasks go to small models, hard ones to strong models.
 3. **Test.** The tests of the repository run on the change.
 4. **Review.** A model from another family compares the change with the task. Changes to logins, keys, payments or queries get a security review as well.
@@ -55,9 +55,10 @@ This lets the whole team work on a small practice repository on your computer. W
 | Feature | Details |
 |---|---|
 | **Control room** | The board, who is working on what with which model, the order of the tasks, and for each task its history, diffs, test output, reviews and token use. At `/` |
+| **Planning conversation** | Questions, answers and an editable draft. Stored in the database, and no task is created before you approve |
 | **Task queue** | Statuses: `ready`, `in_progress`, `blocked`, `pending` (waits for you), `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota`, `cancelled` |
 | **Dependencies** | A task can depend on several others and stays `blocked` until all of them are done |
-| **Model router** | Finds the free models of every provider, learns from results, saves daily quotas and moves on when a model fails |
+| **Model router** | Finds the free models of every provider, learns from results, saves daily quotas, moves on when a model fails, and asks a second provider when one takes longer than 20 seconds |
 | **Recovery** | Tasks survive a restart or crash of the server and go back to the queue |
 | **Matching for coding tools** | `get_next_task` compares the caller's models with the difficulty of a task |
 | **Accounts and keys** | Stored encrypted (Fernet). Used-up quotas are remembered until they reset |
@@ -94,7 +95,7 @@ This lets the whole team work on a small practice repository on your computer. W
 | `list_tasks` | List tasks filtered by project and/or status |
 | `get_project_context` | Read the shared project architecture, progress log, and handoff notes |
 | `update_project_context` | Write to specific context fields (only provided fields are updated) |
-| `plan_feature` | Send a feature description to the PM LLM; get back a dependency-ordered task graph |
+| `plan_feature` | Plan a feature and create its tasks in one step, without the conversation. An unclear request returns a question |
 | `escalate_to_pm` | Escalate a blocked task to the PM LLM for a strategy pivot |
 | `retry_waiting_tasks` | Re-promote `waiting_quota` tasks to `ready` after quota recovery |
 
@@ -194,7 +195,8 @@ app.py                      Startup, authentication for /mcp
 core/team.py                The roles, their instructions and preferred models
 core/router.py              Finds free models and decides who gets a call
 core/pm_llm.py              Calls to models, and the project head
-core/planner.py             Turns a plan into tasks
+core/plans.py               Conversations with the project head, up to the approval
+core/planner.py             Turns answers into a draft, and a draft into tasks
 core/task_manager.py        The queue: claims, dependencies, retries
 core/workers.py             Background work: the swarm, the watchdog, open pull requests
 core/swarm.py               One task from claim to merge

@@ -13,7 +13,7 @@ No single free plan is enough to build software. Each one allows a limited numbe
 
 | Role | What it does | Model |
 |---|---|---|
-| Project head | Splits a feature into tasks, with order, difficulty and specialist | strong |
+| Project head | Talks a feature over with you and splits it into tasks, with order, difficulty and specialist | strong |
 | Scout | Picks the files a task needs | small |
 | Frontend, backend, database, cloud, general developer | Writes the change and its tests | small for difficulty 1 and 2 (junior), strong for 3 to 5 (senior) |
 | Technical writer | README files and guides | small |
@@ -28,13 +28,38 @@ A role is a set of instructions plus a list of preferred model families ([core/t
 
 ## Why the project head does not eat the quota
 
-In many multi-agent systems a "manager" model reads every message and decides every step. That makes the manager the most expensive part. Here the head is asked **once per feature**. It sees the names of the files and functions, at most about 10,000 characters, and never the code itself.
+In many multi-agent systems a "manager" model reads every message and decides every step. That makes the manager the most expensive part. Here the head is asked **once per message you send it**, and never again after you approve the plan. It sees the names of the files and functions, at most about 6,000 characters, and never the code itself.
 
 Everything a manager would normally do between the steps is ordinary code and costs no tokens: choosing the next task, waiting for dependencies, counting attempts, picking a model, running tests, deciding whether to merge.
 
-Each step also gets only what it needs. A developer sees the chosen files, not the conversation of the others. A reviewer sees the task and the diff. If a request does not say what should change, the head asks a question instead of inventing work.
+Each step also gets only what it needs. A developer sees the chosen files, not the conversation of the others. A reviewer sees the task and the diff.
 
-The original request travels with every task, because a head that forgets a condition would otherwise go unnoticed.
+The original request and your answers travel with every task, because a head that forgets a condition would otherwise go unnoticed.
+
+## Talking to the project head
+
+A plan starts as a conversation ([core/plans.py](../core/plans.py)). If a request does not say what should change, the head asks a question instead of inventing work. After three questions it has to plan and name its assumptions. The result is a **draft**. Tasks exist only after you approve it, so no developer uses any quota before that.
+
+```
+your message ─► head thinks ─► question ─► your answer ─┐
+                    ▲     └──► draft ─► you edit it     │
+                    │            │   └► you ask for a change
+                    └────────────┼──────────────────────┘
+                                 ▼
+                              approve ─► tasks on the board
+```
+
+**Editing by hand costs nothing.** You can edit, add, remove and reorder tasks without a model call. If you remove a task in the middle, whatever waited for it waits for its predecessors instead. A task never moves in front of one it builds on, and circles are refused.
+
+**The head answers with differences.** Asked for a change, it names only the tasks that are new, changed or removed, and ordinary code merges them into the draft. This is shorter than a whole new plan, and the head cannot lose tasks that you edited. The line "Added, Changed, Removed" is worked out by comparing the two drafts, not taken from what the model claims.
+
+**Each turn is small.** The head gets the outline, the current draft, the first request and as much of the newest exchange as fits into 4,000 characters. The outline is kept with the plan for an hour, so the repository is not cloned for every message.
+
+**Late answers do no harm.** While the head thinks, the plan holds a random token, and only an answer with this token is saved. If the server restarts in the middle of a turn, the new server repeats the turn under a new token. An answer from the old one then counts for nothing. The same happens when you press Stop.
+
+**You approve what you see.** Every change of the draft raises its version number. Editing and approving name the version on the screen, so an old browser tab cannot overwrite or approve something you have not seen. All tasks are created in one transaction, once, even after a double click.
+
+Coding tools use the MCP tool `plan_feature`, which still plans and creates the tasks in one step. If the request is unclear, it returns the question.
 
 ## From a task to a merge
 
@@ -87,6 +112,8 @@ The preferences differ per role on purpose, so the quotas of all providers are u
 
 **Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A provider that lets a request hang is asked last for 15 minutes. A refused key puts the whole provider to rest. When every model rests, the task waits and comes back by itself.
 
+**Ask a second one.** Free models are sometimes so busy that they say nothing for a long time. If there is no answer after 20 seconds, a model of another provider gets the same call, and the first good answer wins. There are never more than two at once. Both count towards the quota. The slower call runs to its end in the background, so its tokens or its time-out are recorded, and the router learns which provider hangs. The price is that a slow but healthy model sometimes costs two requests instead of one.
+
 The quotas in the code are estimates that only spread the work. The real limit is whatever the provider answers.
 
 ## Editing code safely
@@ -109,7 +136,8 @@ The state lives in PostgreSQL, not in memory.
 - A worker claims a task with a random token and renews the claim while it works. If the server dies, the claim runs out and the task goes back to the queue. After three lost runs it is marked as failed.
 - Every later write checks that token. A worker that lost its task, for example because you cancelled it, cannot merge any more.
 - One repository is worked on by one worker at a time, so tasks do not collide.
-- Documentation always waits for the code of the same plan, and separate test tasks are dropped from a plan with code, because each developer already writes tests. Both are enforced in code, whatever the project head wrote.
+- Documentation always waits for the code of the same plan, and separate test tasks are dropped from a plan with code, because each developer already writes tests. Both are enforced in code, whatever the project head wrote. What you change in a draft yourself stands.
+- Conversations and drafts are stored too, and survive a restart.
 - A task can depend on several others. It becomes ready when the last of them is done, also when two finish at the same moment.
 - Every step is stored as an event. The task page in the control room is that list.
 - Database changes run at startup, once each, under a lock.

@@ -175,7 +175,7 @@ function map(tasks) {
 }
 
 function drawBoard() {
-    const projects = [...new Set(board.tasks.map(t => t.project_id))].sort();
+    const projects = [...new Set([...board.tasks, ...board.plans].map(t => t.project_id))].sort();
     if (project && !projects.includes(project)) project = '';
     const tasks = visible(), stopped = tasks.some(t => ['failed', 'tests_failed', 'stalled'].includes(t.status));
     const setView = name => () => { view = name; localStorage.setItem('view', name); draw(); };
@@ -183,7 +183,7 @@ function drawBoard() {
     const parts = [
         h('section', { 'aria-label': 'The team right now' }, h('ul', { class: 'bench' }, roles.map(seat))),
         h('div', { class: 'tools' },
-            h('button', { class: 'primary', onclick: planForm }, 'Plan a feature'),
+            h('button', { class: 'primary', onclick: newPlan }, 'Plan a feature'),
             h('button', { onclick: taskForm }, 'Add one task'),
             stopped && h('button', { onclick: run(() => post('/tasks/retry_failed'), 'Stopped tasks are back in the queue.') }, 'Retry stopped tasks'),
             h('span', { class: 'gap' }),
@@ -196,11 +196,12 @@ function drawBoard() {
                 h('input', { type: 'checkbox', checked: board.auto_merge, onchange: async e => {
                     try { await post('/swarm/auto_merge', { enabled: e.target.checked }); } catch (error) { toast(error.message, true); }
                 } }), 'Merge approved work without asking me')),
+        openPlans(board.plans.filter(p => !project || p.project_id === project)),
     ];
-    if (!tasks.length) {
+    if (!tasks.length && !board.plans.length) {
         parts.push(h('div', { class: 'empty' }, h('h2', {}, 'Give the team its first job'),
             h('p', {}, 'Describe a feature and name a GitHub repository. The project head splits it into tasks, the developers write and test the code, and a reviewer checks it before it is merged.'),
-            h('button', { class: 'primary', onclick: planForm }, 'Plan a feature')));
+            h('button', { class: 'primary', onclick: newPlan }, 'Plan a feature')));
     } else if (view === 'map') {
         parts.push(map(tasks.filter(t => t.status !== 'cancelled')));
     } else {
@@ -289,6 +290,191 @@ async function drawTask() {
     } else drawer.scrollTop = 0;
 }
 const roleTitle = key => roles.find(r => r.key === key)?.title || key;
+
+// ---- Talking to the project head ----
+// The page is built once per conversation and then updated in place, so an answer that arrives never
+// touches what somebody is typing.
+
+const newPlan = () => { location.hash = '#plan/new'; };
+let talk = null;   // the conversation on the screen: { id, plan, root, log, notice, box, send, draft }
+
+function planState(p) {
+    if (p.thinking) return 'The project head is thinking';
+    if (p.stuck) return 'The project head could not answer';
+    return p.tasks ? `Draft with ${plural(p.tasks, 'task')}, waits for your approval` : 'The project head asks you something';
+}
+
+function openPlans(plans) {
+    return plans.length > 0 && h('section', { class: 'open-plans' }, h('h2', {}, 'Plans you have not approved yet'),
+        h('ul', {}, plans.map(p => h('li', {}, h('a', { href: `#plan/${p.id}` },
+            h('b', {}, p.request), h('span', {}, `${planState(p)}. ${p.project_id}, ${ago(p.updated_at)}`))))));
+}
+
+function messageBox(label, help, button, send) {
+    const text = h('textarea', { id: 'say', rows: 3, required: true, maxlength: 4000 });
+    const error = h('p', { class: 'error', role: 'alert' }), go = h('button', { class: 'primary' }, button);
+    const box = h('form', { class: 'say', onsubmit: async e => {
+        e.preventDefault();
+        if (go.disabled) return;
+        go.disabled = true;
+        error.textContent = '';
+        try { await send(text.value.trim(), box); text.value = ''; } catch (problem) { error.textContent = problem.message; }
+        go.disabled = Boolean(talk?.plan?.thinking);
+    }, onkeydown: e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); box.requestSubmit(); } } },
+    h('label', { for: 'say' }, label), text, help && h('small', {}, help), error, h('div', { class: 'tools' }, go, h('small', {}, 'Ctrl + Enter sends too.')));
+    return { box, go, text };
+}
+
+async function drawPlan() {
+    const id = place()[1];
+    if (id === 'new') return startPlan();
+    let plan;
+    try { plan = await api(`/plans/${Number(id)}`); } catch (e) {
+        return h('div', { class: 'empty' }, h('h2', {}, 'This plan is not here any more'), h('p', {}, e.message), h('a', { href: '#board' }, 'Back to the board'));
+    }
+    if (talk?.id !== plan.id) {
+        const say = messageBox('Your message', null, 'Send', async text => showPlan(await post(`/plans/${plan.id}/messages`, { text })));
+        talk = { id: plan.id, plan: null, box: say.box, send: say.go, label: say.box.querySelector('label'),
+            log: h('ol', { class: 'talk', role: 'log', 'aria-label': 'Conversation with the project head' }), notice: h('div', { role: 'status' }), draft: h('section', { class: 'draft', 'aria-label': 'Draft of the plan' }) };
+        talk.root = h('div', { class: 'planning' }, h('section', { class: 'conversation' },
+            h('h2', {}, 'Plan for ', plan.project_id), plan.repo_url && h('p', {}, link(plan.repo_url, plan.repo_url.replace(/^https:\/\/github\.com\//, ''))),
+            talk.log, talk.notice, talk.box), talk.draft);
+    }
+    showPlan(plan);
+    return talk.root;
+}
+
+function startPlan() {
+    talk = null;
+    const say = messageBox('What should be built?', 'Say what a user can do afterwards, and what must not change.', 'Send to the project head', async (text, box) => {
+        const about = Object.fromEntries(new FormData(box));
+        const plan = await post('/plans', { text, project_id: about.project_id.trim(), repo_url: about.repo_url.trim() });
+        history.replaceState(null, '', `#plan/${plan.id}`);
+        await draw();
+        $('say')?.focus();
+    });
+    say.box.prepend(projectField(), repoField(true));
+    return h('div', { class: 'first' }, h('h2', {}, 'Plan a feature'),
+        h('p', {}, 'Talk it over with the project head first. It asks when something is unclear and then shows you a draft. The team starts only after you approve it.'), say.box);
+}
+
+async function refreshPlan() {
+    const mine = talk;
+    if (!mine) return;
+    const plan = await api(`/plans/${mine.id}`).catch(() => null);
+    if (talk !== mine) return;
+    if (plan) showPlan(plan); else await draw();
+}
+
+function showPlan(plan) {
+    const old = talk?.plan;
+    if (talk?.id !== plan.id || (old && new Date(plan.updated_at) < new Date(old.updated_at))) return;
+    talk.plan = plan;
+    // Only new messages are added, so a screen reader does not read everything again.
+    const shown = new Set([...talk.log.children].map(li => li.dataset.id)), who = { you: 'You', head: 'Project head', note: 'What changed' };
+    talk.log.append(...plan.messages.filter(m => !shown.has(String(m.id))).map(m => h('li', { class: m.author, 'data-id': m.id }, h('b', {}, who[m.author]), h('p', {}, m.text))));
+    const waits = !plan.approved_at && !plan.thinking && !plan.error && plan.messages.at(-1)?.asks;
+    const state = plan.approved_at ? 'approved' : plan.thinking ? 'thinking' : plan.error || '';
+    if (talk.notice.dataset.state !== state) {
+        talk.notice.dataset.state = state;
+        const step = (path, text) => h('button', { onclick: run(async () => showPlan(await post(`/plans/${plan.id}/${path}`))) }, text);
+        talk.notice.replaceChildren(...[
+            state === 'approved' && h('p', {}, 'Approved. ', h('a', { href: '#board' }, 'The tasks are on the board.')),
+            state === 'thinking' && h('div', { class: 'thinking' }, h('p', {}, 'The project head is thinking. This can take a minute, and you can leave this page.'), step('stop', 'Stop')),
+            plan.error && h('div', { class: 'stuck' }, h('p', {}, plan.error), step('again', 'Ask again')),
+        ].filter(Boolean));
+    }
+    talk.box.hidden = Boolean(plan.approved_at);
+    talk.send.disabled = plan.thinking;
+    talk.label.textContent = waits ? 'Your answer' : plan.tasks.length ? 'Ask for a change' : 'Your message';
+    const look = JSON.stringify([plan.version, plan.thinking, plan.approved_at, board.swarm_enabled]);
+    if (talk.draft.dataset.look !== look) {
+        const focus = talk.draft.contains(document.activeElement) && document.activeElement.dataset.focus;
+        talk.draft.dataset.look = look;
+        talk.draft.replaceChildren(...draftView(plan).flat().filter(Boolean));
+        if (focus) focusDraft(focus);
+    }
+}
+
+// After a change the buttons are new. Go back to the same one, or to its neighbour when it is gone or switched off.
+function focusDraft(name) {
+    const key = name.split(' ')[1];
+    for (const wanted of [name, `up ${key}`, `down ${key}`, `edit ${key}`, 'add']) {
+        const button = talk.draft.querySelector(`[data-focus="${CSS.escape(wanted)}"]`);
+        if (button && !button.disabled) return button.focus({ preventScroll: true });
+    }
+}
+
+const saveDraft = async tasks => showPlan(await api(`/plans/${talk.id}/tasks`, { method: 'PUT', body: { version: talk.plan.version, tasks } }));
+
+function draftView(plan) {
+    const tasks = plan.tasks, locked = plan.thinking || Boolean(plan.approved_at), number = new Map(tasks.map((t, i) => [t.key, i + 1]));
+    const keep = action => async e => { const name = e.currentTarget.dataset.focus; await run(async () => { await action(); focusDraft(name); })(e); };
+    const swap = i => { const next = [...tasks]; [next[i], next[i + 1]] = [next[i + 1], next[i]]; return saveDraft(next); };
+    const move = (t, name, text, i) => {
+        const [first, second] = [tasks[i], tasks[i + 1]], fixed = second?.depends_on.includes(first?.key);
+        return h('button', { 'data-focus': `${name} ${t.key}`, 'aria-label': `${text}: ${t.title}`, disabled: locked || !first || !second || fixed,
+            title: fixed ? 'One of the two builds on the other' : null, onclick: keep(() => swap(i)) }, text);
+    };
+    if (!tasks.length) {
+        return [h('h2', {}, 'Draft'), h('p', {}, plan.approved_at ? 'This plan is approved.' : 'The tasks appear here as soon as the project head has enough to go on. You can change everything before you approve it.'),
+            !locked && h('div', { class: 'tools' }, h('button', { 'data-focus': 'add', onclick: () => draftForm(null) }, 'Add a task yourself'), throwAway(plan))];
+    }
+    return [
+        h('h2', {}, plan.approved_at ? 'What you approved' : `Draft with ${plural(tasks.length, 'task')}`),
+        h('ol', {}, tasks.map((t, i) => h('li', { 'data-dev': developer(t.category) },
+            h('h3', {}, `${i + 1}. ${t.title}`),
+            h('p', { class: 'facts' }, roleTitle(developer(t.category)), `, ${DIFFICULTY[t.complexity_score - 1][1].toLowerCase()}`,
+                t.depends_on.length > 0 && `. Builds on ${t.depends_on.map(k => number.get(k)).sort((a, b) => a - b).join(', ')}`),
+            t.brief && h('p', { class: 'long' }, t.brief),
+            t.acceptance_criteria && h('details', { open: true }, h('summary', {}, 'Done when'), h('p', { class: 'long' }, t.acceptance_criteria)),
+            !plan.approved_at && h('div', { class: 'tools' },
+                h('button', { 'data-focus': `edit ${t.key}`, 'aria-label': `Edit: ${t.title}`, disabled: locked, onclick: () => draftForm(t) }, 'Edit'),
+                move(t, 'up', 'Up', i - 1), move(t, 'down', 'Down', i),
+                h('button', { 'data-focus': `remove ${t.key}`, 'aria-label': `Remove: ${t.title}`, disabled: locked, onclick: keep(() => saveDraft(tasks.filter(x => x !== t))) }, 'Remove'))))),
+        !plan.approved_at && h('div', { class: 'tools' }, h('button', { 'data-focus': 'add', disabled: locked, onclick: () => draftForm(null) }, 'Add a task yourself')),
+        !plan.approved_at && h('div', { class: 'approve' },
+            h('p', {}, board.swarm_enabled ? 'The team is on, so it starts as soon as you approve.' : 'After you approve, the tasks wait on the board until you switch the team on.'),
+            h('div', { class: 'tools' }, h('button', { class: 'primary', disabled: locked, onclick: run(async () => {
+                const { tasks: ids } = await post(`/plans/${plan.id}/approve`, { version: plan.version });
+                toast(`${plural(ids.length, 'task')} created.`);
+                location.hash = '#board';
+            }) }, `Approve ${plural(tasks.length, 'task')}`), throwAway(plan))),
+    ];
+}
+
+const throwAway = plan => h('button', { class: 'quiet', disabled: plan.thinking, onclick: run(async () => {
+    if (!confirm('Throw away this conversation and its draft?')) return;
+    await api(`/plans/${plan.id}`, { method: 'DELETE' });
+    location.hash = '#board';
+}) }, 'Throw away');
+
+// Does this task wait for the other one, directly or through others?
+function waitsFor(tasks, key, other, seen = new Set()) {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const before = tasks.find(t => t.key === key)?.depends_on || [];
+    return before.includes(other) || before.some(k => waitsFor(tasks, k, other, seen));
+}
+
+function draftForm(task) {
+    const tasks = talk.plan.tasks, version = talk.plan.version;
+    const parents = tasks.filter(t => !task || (t.key !== task.key && !waitsFor(tasks, t.key, task.key)));
+    form(task ? 'Edit task' : 'Add a task', [
+        field('title', 'Title', { required: true, maxlength: 200, value: task?.title }),
+        categoryField(task?.category || 'general'), difficultyField(task?.complexity_score || 2),
+        field('brief', 'What to do', { tag: 'textarea', rows: 5, maxlength: 4000, value: task?.brief }),
+        field('acceptance_criteria', 'Done when', { tag: 'textarea', rows: 3, maxlength: 2000, value: task?.acceptance_criteria }),
+        parents.length > 0 && h('fieldset', {}, h('legend', {}, 'Builds on'), parents.map(t => h('label', { class: 'check' },
+            h('input', { type: 'checkbox', name: `after ${t.key}`, checked: task?.depends_on.includes(t.key) }), t.title)))],
+    task ? 'Save' : 'Add', async data => {
+        const changed = { key: task?.key || '', title: data.title, category: data.category, brief: data.brief, acceptance_criteria: data.acceptance_criteria,
+            complexity_score: Number(data.complexity_score), depends_on: parents.map(t => t.key).filter(k => `after ${k}` in data) };
+        if (talk?.plan.version !== version) throw new Error('The draft changed in the meantime. Close this and look at it again.');
+        await saveDraft(task ? tasks.map(t => t.key === task.key ? changed : t) : [...tasks, changed]);
+        $('form').addEventListener('close', () => focusDraft(task ? `edit ${task.key}` : 'add'), { once: true });
+    });
+}
 
 // ---- Team and models ----
 
@@ -382,9 +568,11 @@ function drawConnect() {
 // ---- Forms ----
 
 function field(name, label, props = {}, help) {
-    const { tag = 'input', options, ...rest } = props;
+    const { tag = 'input', options, value, ...rest } = props;
     return h('div', { class: 'field' }, h('label', { for: `f-${name}` }, label),
-        h(tag, { id: `f-${name}`, name, ...rest }, options?.map(([value, text]) => h('option', { value }, text))), help && h('small', {}, help));
+        h(tag, { id: `f-${name}`, name, value: tag === 'input' ? value : null, ...rest },
+            options ? options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)) : tag === 'textarea' && value),
+        help && h('small', {}, help));
 }
 
 function form(title, fields, button, submit) {
@@ -411,28 +599,15 @@ const repoField = required => field('repo_url', 'GitHub repository', { type: 'ur
     required ? null : 'Without a repository the team leaves the task to your coding tools.');
 const projectField = () => field('project_id', 'Project', { required: true, value: project || lastTask().project_id || '', placeholder: 'shop' });
 
-function planForm() {
-    form('Plan a feature', [projectField(), repoField(true),
-        field('feature_description', 'What should be built?', { tag: 'textarea', rows: 6, required: true }, 'Say what a user can do afterwards, and what must not change.')],
-    'Plan it', async data => {
-        const { job_id: job } = await post('/plan_feature', data);
-        for (;;) {
-            await new Promise(r => setTimeout(r, 1500));
-            const state = await api(`/plan_feature/${job}`);
-            if (state.status === 'failed') throw new Error(state.error || 'The plan failed.');
-            if (state.status === 'completed') {
-                toast(`${plural(state.tasks, 'task')} planned.${board.swarm_enabled ? '' : ' Start the team when you are ready.'}`);
-                return;
-            }
-        }
-    });
-}
+const CATEGORIES = ['frontend', 'backend', 'database', 'cloud', 'docs', 'testing', 'general'];
+const DIFFICULTY = [[1, 'Very easy, for a junior'], [2, 'Easy, for a junior'], [3, 'Medium, for a senior'], [4, 'Hard, for a senior'], [5, 'Very hard, for a senior']];
+const categoryField = value => field('category', 'For', { tag: 'select', value, options: CATEGORIES.map(c => [c, roleTitle(developer(c))]) });
+const difficultyField = value => field('complexity_score', 'Difficulty', { tag: 'select', value, options: DIFFICULTY });
 
 function taskForm() {
     form('Add one task', [projectField(), repoField(false),
         field('title', 'Title', { required: true, maxlength: 200 }),
-        field('category', 'For', { tag: 'select', options: ['frontend', 'backend', 'database', 'cloud', 'docs', 'testing', 'general'].map(c => [c, roleTitle(developer(c))]) }),
-        field('complexity_score', 'Difficulty', { tag: 'select', options: [[1, 'Very easy, for a junior'], [2, 'Easy, for a junior'], [3, 'Medium, for a senior'], [4, 'Hard, for a senior'], [5, 'Very hard, for a senior']] }),
+        categoryField(), difficultyField(),
         field('description', 'What to do', { tag: 'textarea', rows: 4 }),
         field('acceptance_criteria', 'Done when', { tag: 'textarea', rows: 2 }),
         field('depends_on', 'Builds on tasks', { placeholder: '3, 4', pattern: '[#0-9, ]*' }, 'Numbers of the tasks that have to be finished first.')],
@@ -457,13 +632,14 @@ function keyForm(provider, old) {
 
 // ---- Pages ----
 
-const PAGES = { board: drawBoard, team: drawTeam, keys: drawKeys, connect: drawConnect };
+const PAGES = { board: drawBoard, plan: drawPlan, team: drawTeam, keys: drawKeys, connect: drawConnect };
+const place = () => location.hash.slice(1).split('/');
 let drawing = 0;
 
 async function draw() {
-    const mine = ++drawing, name = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'board';
+    const mine = ++drawing, name = PAGES[place()[0]] ? place()[0] : 'board';
     for (const a of document.querySelectorAll('nav a')) {
-        if (a.hash === '#' + name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+        if (a.hash === '#' + (name === 'plan' ? 'board' : name)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     }
     $('swarm').setAttribute('aria-checked', String(board.swarm_enabled));
     $('swarm').textContent = board.swarm_enabled ? 'Team is on' : 'Team is off';
@@ -493,6 +669,7 @@ async function listen() {
             $('offline').hidden = true;
             if (changed) {
                 if (['', '#board'].includes(location.hash)) await draw();
+                if (place()[0] === 'plan') await refreshPlan();
                 if ($('drawer').open) await drawTask();
             }
         } catch (e) {
