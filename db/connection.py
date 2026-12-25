@@ -73,19 +73,37 @@ async def get_connection() -> AsyncIterator[asyncpg.Connection]:
         yield conn
 
 
-async def apply_schema(conn: asyncpg.Connection | None = None) -> None:
-    """Read db/schema.sql and execute it against the given connection.
-
-    If no connection is provided, one is acquired from the pool.
-    """
-    schema_path = Path(__file__).parent / "schema.sql"
-    ddl = schema_path.read_text(encoding="utf-8")
-
+@asynccontextmanager
+async def transaction(conn: asyncpg.Connection | None = None) -> AsyncIterator[asyncpg.Connection]:
+    """Use the caller's connection, or a new one. Either way the block succeeds or fails as a whole."""
     if conn is not None:
-        await conn.execute(ddl)
+        async with conn.transaction():
+            yield conn
     else:
-        async with get_connection() as c:
-            await c.execute(ddl)
+        async with get_connection() as c, c.transaction():
+            yield c
+
+
+async def apply_schema(conn: asyncpg.Connection | None = None) -> list[str]:
+    """Create the base tables, then run the migrations this database has not seen yet.
+
+    Safe to call on every start: a lock keeps two starting servers from doing it at the same time.
+    Returns the names of the migrations that ran.
+    """
+    here = Path(__file__).parent
+    async with transaction(conn) as c:
+        await c.execute("SELECT pg_advisory_xact_lock(730501)")
+        await c.execute((here / "schema.sql").read_text(encoding="utf-8"))
+        await c.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations "
+            "(name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+        )
+        seen = {r["name"] for r in await c.fetch("SELECT name FROM schema_migrations")}
+        new = [f for f in sorted((here / "migrations").glob("*.sql")) if f.name not in seen]
+        for f in new:
+            await c.execute(f.read_text(encoding="utf-8"))
+            await c.execute("INSERT INTO schema_migrations (name) VALUES ($1)", f.name)
+    return [f.name for f in new]
 
 
 async def apply_seed(conn: asyncpg.Connection | None = None) -> None:

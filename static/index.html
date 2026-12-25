@@ -2,297 +2,47 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Multi-Agent Orchestrator</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Orchestrator</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2317364d'/%3E%3Cpath d='M3 4h10M3 8h6M3 12h8' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;750&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css?v=2">
 </head>
 <body>
-    <div id="login-screen" class="glass-panel">
-        <div class="glow-orb"></div>
-        <h1>Orchestrator Login</h1>
-        <p>Enter your MCP Auth Token to access the dashboard.</p>
-        <div class="input-group">
-            <input type="password" id="auth-token" placeholder="Token" aria-label="MCP auth token" />
-            <button id="login-btn">Log in</button>
-        </div>
-        <p id="login-error" class="error-msg hidden">Invalid token or server offline.</p>
-    </div>
+    <main id="login" class="login" hidden>
+        <form id="login-form">
+            <h1>Orchestrator</h1>
+            <p>A development team made of free language models. Sign in with the token from your server settings (<code>MCP_AUTH_TOKEN</code>).</p>
+            <label for="token">Token</label>
+            <input id="token" type="password" autocomplete="current-password" required>
+            <p id="login-error" class="error" role="alert"></p>
+            <button class="primary">Sign in</button>
+        </form>
+    </main>
 
-    <div id="dashboard" class="hidden">
-        <aside class="sidebar glass-panel">
-            <div class="brand">
-                <div class="logo"></div>
-                <h2>Orchestrator</h2>
-            </div>
-            <nav>
-                <button class="nav-btn active" data-tab="setup">Setup Guide</button>
-                <button class="nav-btn" data-tab="credentials">API Credentials</button>
-                <button class="nav-btn" data-tab="tasks">Task Monitor</button>
+    <div id="app" hidden>
+        <header class="top">
+            <h1>Orchestrator</h1>
+            <nav aria-label="Pages">
+                <a href="#board">Board</a>
+                <a href="#team">Team</a>
+                <a href="#keys">Keys</a>
+                <a href="#connect">Connect</a>
             </nav>
-            <div class="user-info">
-                <button id="logout-btn" class="secondary-btn">Disconnect</button>
-            </div>
-        </aside>
+            <button id="swarm" class="switch" role="switch" aria-checked="false"></button>
+            <button id="sign-out" class="quiet">Sign out</button>
+        </header>
+        <p id="offline" class="offline" role="status" hidden>No connection to the server. Trying again.</p>
 
-        <main class="content">
-            <!-- Setup Guide Tab -->
-            <section id="setup-tab" class="tab-content active glass-panel">
-                <h2>Setup Guide</h2>
-                <p>Connect your AI coding agents to this Orchestrator to start collaborating.</p>
-                
-                <div class="tool-grid">
-                    <div class="tool-card active" data-target="setup-cursor">
-                        <div class="tool-icon">C</div>
-                        <h3>Cursor</h3>
-                    </div>
-                    <div class="tool-card" data-target="setup-antigravity">
-                        <div class="tool-icon" style="background: linear-gradient(135deg, #10b981, #059669);">A</div>
-                        <h3>Antigravity</h3>
-                    </div>
-                    <div class="tool-card" data-target="setup-kiro">
-                        <div class="tool-icon" style="background: linear-gradient(135deg, #f59e0b, #d97706);">K</div>
-                        <h3>Kiro</h3>
-                    </div>
-                    <div class="tool-card" data-target="setup-claude">
-                        <div class="tool-icon" style="background: linear-gradient(135deg, #d946ef, #a21caf);">CD</div>
-                        <h3>Claude Desktop</h3>
-                    </div>
-                </div>
-
-                <div class="setup-panels">
-                    <!-- Cursor Setup -->
-                    <div id="setup-cursor" class="setup-panel active card">
-                        <div class="setup-header">
-                            <h3>Cursor Configuration</h3>
-                            <button class="secondary-btn copy-btn" data-copy="cursor-code">Copy JSON</button>
-                        </div>
-                        <p>Open Cursor > Settings > Features > MCP. Add a new server and use this JSON configuration:</p>
-                        <pre><code id="cursor-code">{
-  "mcpServers": {
-    "orchestrator": {
-      "url": "YOUR_SERVER/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
-      }
-    }
-  }
-}</code></pre>
-                    </div>
-
-                    <!-- Antigravity Setup -->
-                    <div id="setup-antigravity" class="setup-panel card hidden">
-                        <div class="setup-header">
-                            <h3>Antigravity Configuration</h3>
-                            <button class="secondary-btn copy-btn" data-copy="ag-code">Copy JSON</button>
-                        </div>
-                        <p>Add the following configuration to your Antigravity MCP settings file (`mcp_config.json`):</p>
-                        <pre><code id="ag-code">{
-  "mcpServers": {
-    "orchestrator": {
-      "url": "YOUR_SERVER/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
-      },
-      "alwaysAllow": [
-        "get_next_task",
-        "report_task_progress",
-        "create_task",
-        "get_project_context",
-        "update_project_context",
-        "retry_waiting_tasks",
-        "list_tasks"
-      ]
-    }
-  }
-}</code></pre>
-                    </div>
-
-                    <!-- Kiro Setup -->
-                    <div id="setup-kiro" class="setup-panel card hidden">
-                        <div class="setup-header">
-                            <h3>Kiro Configuration</h3>
-                            <button class="secondary-btn copy-btn" data-copy="kiro-code">Copy Command</button>
-                        </div>
-                        <p>In Kiro, you can add an SSE MCP server directly via CLI or settings. Use this configuration:</p>
-                        <pre><code id="kiro-code">{
-  "orchestrator": {
-    "type": "http",
-    "url": "YOUR_SERVER/mcp",
-    "headers": {
-      "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
-    }
-  }
-}</code></pre>
-                    </div>
-
-                    <!-- Claude Desktop Setup -->
-                    <div id="setup-claude" class="setup-panel card hidden">
-                        <div class="setup-header">
-                            <h3>Claude Desktop Configuration</h3>
-                            <button class="secondary-btn copy-btn" data-copy="claude-code">Copy JSON</button>
-                        </div>
-                        <p>Edit your `claude_desktop_config.json` file to include the orchestrator:</p>
-                        <pre><code id="claude-code">{
-  "mcpServers": {
-    "orchestrator": {
-      "url": "YOUR_SERVER/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN"
-      }
-    }
-  }
-}</code></pre>
-                    </div>
-                </div>
-            </section>
-
-            <!-- API Credentials Tab -->
-            <section id="credentials-tab" class="tab-content glass-panel">
-                <div class="header-action">
-                    <h2>API Credentials</h2>
-                    <button id="show-add-cred-modal" class="primary-btn">+ Add Key</button>
-                </div>
-                <div class="table-container">
-                    <table id="cred-table">
-                        <thead>
-                            <tr>
-                                <th>Tool Name</th>
-                                <th>Account Label</th>
-                                <th>Type</th>
-                                <th>Status</th>
-                                <th>Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <!-- Populated via JS -->
-                        </tbody>
-                    </table>
-                </div>
-            </section>
-
-            <!-- Tasks Tab -->
-            <section id="tasks-tab" class="tab-content glass-panel">
-                <div class="header-action">
-                    <h2>Task Monitor</h2>
-                    <div>
-                        <button id="swarm-toggle-btn" class="secondary-btn" style="margin-right: 8px; border-color: var(--accent); color: var(--accent);">Start Swarm</button>
-                        <button id="retry-failed-btn" class="secondary-btn" style="margin-right: 8px;">Retry stopped tasks</button>
-                        <button id="show-plan-feature-modal" class="secondary-btn" style="margin-right: 8px;">Plan a feature</button>
-                        <button id="show-add-task-modal" class="primary-btn">+ Create Task</button>
-                    </div>
-                </div>
-                <div class="table-container">
-                    <table id="task-table">
-                        <thead>
-                            <tr>
-                                <th>ID</th>
-                                <th>Project</th>
-                                <th>Title</th>
-                                <th>Complexity</th>
-                                <th>Status</th>
-                                <th>Assigned To</th>
-                                <th>Created</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <!-- Populated via JS -->
-                        </tbody>
-                    </table>
-                </div>
-            </section>
-        </main>
+        <main id="page" tabindex="-1"></main>
     </div>
 
-    <!-- Modals -->
-    <div id="add-cred-modal" class="modal hidden">
-        <div class="modal-content glass-panel">
-            <h3>Add API Credential</h3>
-            <form id="add-cred-form">
-                <div class="input-group">
-                    <label for="cred-tool">Tool Name</label>
-                    <input type="text" id="cred-tool" placeholder="e.g. claude" required>
-                </div>
-                <div class="input-group">
-                    <label for="cred-label">Account Label</label>
-                    <input type="text" id="cred-label" placeholder="e.g. primary-tier3" required>
-                </div>
-                <div class="input-group">
-                    <label for="cred-key">API Key</label>
-                    <input type="password" id="cred-key" placeholder="sk-..." required>
-                </div>
-                <div class="input-group">
-                    <label for="cred-type">Tool Type</label>
-                    <select id="cred-type">
-                        <option value="api_based">API Based (Cloud)</option>
-                        <option value="ide_native">IDE Native (Local/Editor)</option>
-                    </select>
-                </div>
-                <div class="modal-actions">
-                    <button type="button" class="cancel-btn modal-close">Cancel</button>
-                    <button type="submit" class="primary-btn">Save Credential</button>
-                </div>
-            </form>
-        </div>
-    </div>
+    <dialog id="drawer" class="drawer" aria-labelledby="drawer-title"></dialog>
+    <dialog id="form" class="form" aria-labelledby="form-title"></dialog>
+    <div id="toast" class="toast" role="status"></div>
 
-    <div id="add-task-modal" class="modal hidden">
-        <div class="modal-content glass-panel">
-            <h3>Create New Task</h3>
-            <form id="add-task-form">
-                <div class="input-group">
-                    <label for="task-project">Project ID</label>
-                    <input type="text" id="task-project" placeholder="e.g. ecommerce-v1" required>
-                </div>
-                <div class="input-group">
-                    <label for="task-title">Title</label>
-                    <input type="text" id="task-title" placeholder="e.g. Build Login Screen" required>
-                </div>
-                <div class="input-group">
-                    <label for="task-category">Category (Target Tool)</label>
-                    <input type="text" id="task-category" placeholder="e.g. frontend" required>
-                </div>
-                <div class="input-group">
-                    <label for="task-repo">GitHub repo URL (only needed for the Swarm)</label>
-                    <input type="url" id="task-repo" placeholder="https://github.com/user/repo">
-                </div>
-                <div class="input-group">
-                    <label for="task-desc">Description and references</label>
-                    <textarea id="task-desc" placeholder="Paste GitHub links, instructions, and spec links here..." rows="4"></textarea>
-                </div>
-                <div class="modal-actions">
-                    <button type="button" class="cancel-btn modal-close">Cancel</button>
-                    <button type="submit" class="primary-btn">Create task</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <div id="plan-feature-modal" class="modal hidden">
-        <div class="modal-content glass-panel">
-            <h3>Plan a feature</h3>
-            <p style="margin-bottom: 1rem; color: #a1a1aa; font-size: 0.9rem;">A language model splits the feature into small tasks and puts them in the queue.</p>
-            <form id="plan-feature-form">
-                <div class="input-group">
-                    <label for="plan-project">Project ID</label>
-                    <input type="text" id="plan-project" placeholder="e.g. ecommerce-v1" required>
-                </div>
-                <div class="input-group">
-                    <label for="plan-repo">GitHub Repo URL</label>
-                    <input type="url" id="plan-repo" placeholder="https://github.com/user/repo" required>
-                </div>
-                <div class="input-group">
-                    <label for="plan-desc">Feature Description</label>
-                    <textarea id="plan-desc" placeholder="Describe the feature in plain English..." rows="4" required></textarea>
-                </div>
-                <div class="modal-actions">
-                    <button type="button" class="cancel-btn modal-close">Cancel</button>
-                    <button type="submit" class="primary-btn" id="plan-submit-btn">Generate Plan</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <script src="/static/app.js"></script>
+    <noscript>This page needs JavaScript.</noscript>
+    <script src="/static/app.js?v=2"></script>
 </body>
 </html>

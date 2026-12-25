@@ -1,14 +1,27 @@
-import asyncio
-import os
 import re
-from typing import Optional, Tuple, List
+import uuid
+from typing import Iterable, Optional, Tuple, List, Union
 
 from asyncpg import Connection
 
-from db.connection import get_connection
+from db.connection import get_connection, transaction
+from core import context_manager, events
 from core.models import Task, TaskStatus, QuotaEvent
 from core.quota_tracker import get_quota_status, mark_exhausted, log_event
+from core.git_agent import normalize_repo_url
 from core.credential_manager import get_next_credential, mark_credential_exhausted
+
+
+SWARM = "Swarm"
+MAX_RECOVERIES = 2
+WITH_DEPENDENCIES = """
+    SELECT t.*, ARRAY(SELECT depends_on_id FROM task_dependencies d WHERE d.task_id = t.id ORDER BY 1) AS dependencies
+    FROM tasks t
+"""
+
+
+class TaskLost(Exception):
+    """The task was cancelled, finished by a person or taken over. The run that holds it has to stop."""
 
 
 def model_tier(model: str) -> int:
@@ -86,7 +99,8 @@ async def get_next_task(
         )
         if not updated:
             return None
-        return Task(**dict(updated))
+        await events.record(updated["id"], "status", f"Taken by {tool_name}" + (f" ({assigned_model})" if assigned_model else ""), conn=c)
+        return await get_task(updated["id"], conn=c)
 
     if conn:
         return await _execute(conn)
@@ -127,16 +141,8 @@ async def report_progress(
                 summary, task_id
             )
             await log_event(t_name, m_name, QuotaEvent.CALL_SUCCESS, task_id, raw_response, conn=c)
-            
-            # Unblock dependents
-            await c.execute(
-                """
-                UPDATE tasks 
-                SET status = 'ready', updated_at = NOW() 
-                WHERE depends_on = $1 AND status = 'blocked'
-                """,
-                task_id
-            )
+            await events.record(task_id, "status", f"Done, reported by {t_name}", summary, conn=c)
+            await _after_done(task_id, c)
             return f"Task {task_id} marked done. Dependents unblocked."
 
         elif quota_exceeded:
@@ -150,6 +156,7 @@ async def report_progress(
                 task_id, partial_summary or None, working_branch or None
             )
             exhausted_model = model_exhausted or m_name
+            await events.record(task_id, "status", f"{t_name} ran out of quota", partial_summary, conn=c)
             await mark_exhausted(t_name, exhausted_model, reset_hint_hours, conn=c)
             await log_event(t_name, exhausted_model, QuotaEvent.QUOTA_EXCEEDED, task_id, raw_response, conn=c)
             
@@ -190,12 +197,33 @@ async def report_progress(
                 summary, task_id
             )
             await log_event(t_name, m_name, QuotaEvent.CALL_FAILED, task_id, raw_response, conn=c)
+            await events.record(task_id, "status", f"Failed, reported by {t_name}", summary, conn=c)
             return f"Task {task_id} failed."
 
-    if conn:
-        return await _execute(conn)
-    async with get_connection() as c, c.transaction():
+    async with transaction(conn) as c:
         return await _execute(c)
+
+
+async def _after_done(task_id: int, c: Connection) -> None:
+    """Free the tasks that waited only for this one, and add it to what the project remembers."""
+    waiting = [r["task_id"] for r in await c.fetch(
+        "SELECT task_id FROM task_dependencies WHERE depends_on_id = $1 ORDER BY task_id", task_id)]
+    # Two parents can finish at the same moment. The lock makes the second one see that the first is done.
+    await c.execute("SELECT id FROM tasks WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE", waiting)
+    freed = await c.fetch(
+        """
+        UPDATE tasks t SET status = 'ready', updated_at = NOW()
+        WHERE t.id = ANY($1::int[]) AND t.status = 'blocked' AND NOT EXISTS (
+            SELECT 1 FROM task_dependencies d JOIN tasks p ON p.id = d.depends_on_id
+            WHERE d.task_id = t.id AND p.status <> 'done'
+        )
+        RETURNING t.id
+        """, waiting)
+    for row in freed:
+        await events.record(row["id"], "status", f"Ready: task #{task_id} was the last one it waited for", conn=c)
+    task = await c.fetchrow("SELECT project_id, title, pr_url FROM tasks WHERE id = $1", task_id)
+    line = f"#{task_id} {task['title']}" + (f" ({task['pr_url']})" if task["pr_url"] else "")
+    await context_manager.append_progress(task["project_id"], line, conn=c)
 
 
 async def add_task(
@@ -206,22 +234,25 @@ async def add_task(
     brief: Optional[str] = None,
     acceptance_criteria: Optional[str] = None,
     complexity_score: int = 1,
-    depends_on: Optional[int] = None, 
+    depends_on: Union[int, Iterable[int], None] = None,
     repo_url: Optional[str] = None, 
     branch: Optional[str] = None, 
     target_folder: Optional[str] = None, 
     base_branch: str = 'main',
     conn: Optional[Connection] = None
 ) -> Task:
-    """Add a new task. It is blocked while the task it depends on is not done, else ready."""
+    """Add a new task. It is blocked until every task it depends on is done."""
+    parents = [depends_on] if isinstance(depends_on, int) else list(dict.fromkeys(depends_on or []))
+    if repo_url and "github.com" in repo_url:
+        repo_url = normalize_repo_url(repo_url)
+
     async def _execute(c: Connection):
-        status = 'ready'
-        if depends_on:
-            parent_status = await c.fetchval("SELECT status FROM tasks WHERE id = $1", depends_on)
-            if parent_status is None:
-                raise ValueError(f"Dependency task {depends_on} does not exist.")
-            if parent_status != 'done':
-                status = 'blocked'
+        found = {r["id"]: r["status"] for r in await c.fetch(
+            "SELECT id, status FROM tasks WHERE id = ANY($1::int[]) ORDER BY id FOR SHARE", parents)}
+        missing = [str(p) for p in parents if p not in found]
+        if missing:
+            raise ValueError(f"Dependency task {', '.join(missing)} does not exist.")
+        status = 'ready' if all(s == 'done' for s in found.values()) else 'blocked'
 
         row = await c.fetchrow(
             """
@@ -233,15 +264,16 @@ async def add_task(
             RETURNING *
             """,
             project_id, title, category, description, brief, acceptance_criteria, complexity_score, status,
-            depends_on, repo_url, branch, target_folder, base_branch
+            parents[0] if parents else None, repo_url, branch, target_folder, base_branch
         )
-        return Task(**dict(row))
+        await c.executemany(
+            "INSERT INTO task_dependencies (task_id, depends_on_id) VALUES ($1, $2)", [(row["id"], p) for p in parents])
+        waits = f", waits for {', '.join(f'#{p}' for p in parents)}" if status == 'blocked' else ""
+        await events.record(row["id"], "status", f"Created{waits}", conn=c)
+        return Task(**dict(row), dependencies=parents)
 
-    if conn:
-        return await _execute(conn)
-    else:
-        async with get_connection() as c:
-            return await _execute(c)
+    async with transaction(conn) as c:
+        return await _execute(c)
 
 
 async def retry_waiting_tasks(project_id: str, conn: Optional[Connection] = None) -> int:
@@ -249,13 +281,16 @@ async def retry_waiting_tasks(project_id: str, conn: Optional[Connection] = None
     Returns number of tasks promoted.
     """
     async def _execute(c: Connection):
-        waiting = await c.fetch("SELECT id, category FROM tasks WHERE project_id = $1 AND status = 'waiting_quota'", project_id)
+        waiting = await c.fetch("SELECT id, category, assigned_tool FROM tasks WHERE project_id = $1 AND status = 'waiting_quota'", project_id)
         promoted = 0
         
         for task in waiting:
-            t, m = await pick_tool(task['category'], conn=c)
-            if t is not None:
-                await c.execute("UPDATE tasks SET status = 'ready', updated_at = NOW() WHERE id = $1", task['id'])
+            # The swarm has its own models. For other tools their recorded quota decides.
+            if task['assigned_tool'] == SWARM or (await pick_tool(task['category'], conn=c))[0] is not None:
+                await c.execute(
+                    "UPDATE tasks SET status = 'ready', assigned_tool = NULL, assigned_model = NULL, updated_at = NOW() WHERE id = $1",
+                    task['id'])
+                await events.record(task['id'], "status", "Ready again: a model has quota", conn=c)
                 promoted += 1
                 
         return promoted
@@ -270,7 +305,7 @@ async def retry_waiting_tasks(project_id: str, conn: Optional[Connection] = None
 async def get_task(task_id: int, conn: Optional[Connection] = None) -> Optional[Task]:
     """Retrieve a single task by ID."""
     async def _execute(c: Connection):
-        row = await c.fetchrow("SELECT * FROM tasks WHERE id = $1", task_id)
+        row = await c.fetchrow(WITH_DEPENDENCIES + " WHERE t.id = $1", task_id)
         if row:
             return Task(**dict(row))
         return None
@@ -301,7 +336,7 @@ async def list_tasks(
         
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         args.append(limit)
-        query = f"SELECT * FROM tasks {where} ORDER BY id ASC LIMIT ${len(args)}"
+        query = f"{WITH_DEPENDENCIES} {where} ORDER BY id ASC LIMIT ${len(args)}"
         rows = await c.fetch(query, *args)
         return [Task(**dict(r)) for r in rows]
 
@@ -311,134 +346,135 @@ async def list_tasks(
         async with get_connection() as c:
             return await _execute(c)
 
+
+STATUS_TEXT = {
+    "pending": "Waiting for you", "ready": "Ready", "in_progress": "In progress", "blocked": "Blocked", "done": "Done",
+    "failed": "Failed", "tests_failed": "Tests failed", "stalled": "Stalled", "waiting_quota": "Waiting for quota",
+    "cancelled": "Cancelled",
+}
+
+
 async def update_task_status(
-    task_id: int, 
-    status: str, 
+    task_id: int,
+    status: Union[TaskStatus, str],
     assigned_agent: Optional[str] = None,
     result_summary: Optional[str] = None,
     pr_url: Optional[str] = None,
     retry_count: Optional[int] = None,
-    worker_provider: Optional[str] = None
-):
-    """Helper to update a task's status for the Swarm, record outputs, and unblock dependent tasks."""
-    async with get_connection() as c, c.transaction():
-        query = """
-            UPDATE tasks 
-            SET status = $1, 
-                assigned_tool = COALESCE($2, assigned_tool),
+    worker_provider: Optional[str] = None,
+    claim: Optional[str] = None,
+    note: str = "",
+    conn: Optional[Connection] = None,
+) -> None:
+    """Change a task and write it to its history. With `claim`, only the run that holds the task may do that."""
+    new = status.value if isinstance(status, TaskStatus) else status
+    async with transaction(conn) as c:
+        old = await c.fetchrow("SELECT status, claim_token FROM tasks WHERE id = $1 FOR UPDATE", task_id)
+        if old is None or (claim and old["claim_token"] != claim):
+            raise TaskLost(f"Task {task_id} is no longer held by this run.")
+        await c.execute(
+            """
+            UPDATE tasks
+            SET status = $1,
+                assigned_tool = CASE WHEN $1 = 'ready' THEN NULL ELSE COALESCE($2, assigned_tool) END,
                 result_summary = COALESCE($3, result_summary),
                 pr_url = COALESCE($4, pr_url),
                 retry_count = COALESCE($5, retry_count),
                 worker_provider = COALESCE($6, worker_provider),
-                updated_at = NOW() 
+                claim_token = CASE WHEN $1 = 'in_progress' THEN claim_token ELSE NULL END,
+                updated_at = NOW()
             WHERE id = $7
-        """
-        status_str = status.value if hasattr(status, 'value') else str(status)
-        await c.execute(query, status_str, assigned_agent, result_summary, pr_url, retry_count, worker_provider, task_id)
-            
-        if status in (TaskStatus.DONE, "done"):
-            await c.execute(
-                """
-                UPDATE tasks 
-                SET status = 'ready', updated_at = NOW() 
-                WHERE depends_on = $1 AND status = 'blocked'
-                """,
-                task_id
+            """,
+            new, assigned_agent, (result_summary or "").replace("\x00", "") or None, pr_url, retry_count, worker_provider, task_id)
+        if new != old["status"]:
+            await events.record(task_id, "status", note or STATUS_TEXT[new], result_summary or "", conn=c)
+        if new == "done" and old["status"] != "done":
+            await _after_done(task_id, c)
+
+
+# ---- Tasks for the swarm ----
+
+async def claim_for_swarm() -> Optional[Tuple[int, str]]:
+    """Take the oldest ready task with a repository. One repository is never given to two workers at once,
+    because the second one would build on code that the first is about to change."""
+    token = uuid.uuid4().hex
+    async with transaction() as c:
+        await c.execute("SELECT pg_advisory_xact_lock(730502)")
+        task_id = await c.fetchval(
+            """
+            UPDATE tasks SET status = 'in_progress', assigned_tool = $1, claim_token = $2, updated_at = NOW()
+            WHERE id = (
+                SELECT t.id FROM tasks t
+                WHERE t.status = 'ready' AND t.repo_url IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM tasks o
+                    WHERE o.status = 'in_progress' AND o.claim_token IS NOT NULL AND lower(o.repo_url) = lower(t.repo_url)
+                )
+                ORDER BY t.created_at, t.id LIMIT 1
+                FOR UPDATE SKIP LOCKED
             )
-
-_swarm_running = False
-_swarm_task = None
-
-async def _swarm_worker_loop():
-    global _swarm_running
-    from core.swarm import execute_task_with_swarm
-    while _swarm_running:
-        try:
-            async with get_connection() as c:
-                task_id = await c.fetchval(
-                    """
-                    UPDATE tasks SET status = 'in_progress', assigned_tool = 'Worker Agent', updated_at = NOW()
-                    WHERE id = (
-                        SELECT id FROM tasks
-                        WHERE status = 'ready' AND repo_url IS NOT NULL
-                        ORDER BY created_at ASC, id ASC
-                        LIMIT 1
-                        FOR UPDATE SKIP LOCKED
-                    )
-                    RETURNING id
-                    """
-                )
-            if task_id:
-                await execute_task_with_swarm(task_id)
-        except Exception as e:
-            print(f"Swarm loop exception: {e}")
-            
-        await asyncio.sleep(10)
-
-def set_swarm_status(enabled: bool):
-    """Start or stop the background Swarm polling loop."""
-    global _swarm_running, _swarm_task
-    _swarm_running = enabled
-    if enabled and (_swarm_task is None or _swarm_task.done()):
-        _swarm_task = asyncio.create_task(_swarm_worker_loop())
-        print("Swarm loop started.")
-    elif not enabled:
-        print("Swarm loop stopped.")
-
-def get_swarm_status() -> bool:
-    return _swarm_running
+            RETURNING id
+            """, SWARM, token)
+        if task_id is None:
+            return None
+        await events.record(task_id, "status", "Taken by the swarm", conn=c)
+    return task_id, token
 
 
-# ---- Sentinel Watchdog Monitor Loop ----
-
-_sentinel_running = False
-_sentinel_task = None
-
-async def _sentinel_monitor_loop():
-    """Background loop that wakes every SENTINEL_POLL_INTERVAL_MINUTES to
-    check for stalled tasks and repeating failure patterns across all projects."""
-    global _sentinel_running
-    from core.sentinel import check_stalled_tasks, detect_repeating_failures
-
-    poll_interval_minutes = int(os.environ.get("SENTINEL_POLL_INTERVAL_MINUTES", "5"))
-    poll_interval_seconds = poll_interval_minutes * 60
-
-    print(f"Sentinel monitor loop started (polling every {poll_interval_minutes}m).")
-    while _sentinel_running:
-        try:
-            # 1. Check for stalled in_progress tasks
-            await check_stalled_tasks()
-
-            # 2. Check for repeating failure patterns per project
-            async with get_connection() as c:
-                project_rows = await c.fetch(
-                    "SELECT DISTINCT project_id FROM tasks"
-                )
-            for row in project_rows:
-                if not _sentinel_running:
-                    break
-                # 3. Put tasks back in the queue when a tool has quota again
-                await retry_waiting_tasks(row["project_id"])
-                await detect_repeating_failures(row["project_id"])
-
-        except Exception as e:
-            print(f"Sentinel monitor loop exception: {e}")
-
-        await asyncio.sleep(poll_interval_seconds)
+async def keep_claim(task_id: int, claim: str) -> None:
+    """Show that the run is alive. Raises TaskLost when the task was taken away from it."""
+    async with transaction() as c:
+        held = await c.fetchval(
+            "UPDATE tasks SET updated_at = NOW() WHERE id = $1 AND claim_token = $2 RETURNING id", task_id, claim)
+    if not held:
+        raise TaskLost(f"Task {task_id} is no longer held by this run.")
 
 
-def set_sentinel_status(enabled: bool):
-    """Start or stop the background Sentinel Watchdog polling loop."""
-    global _sentinel_running, _sentinel_task
-    _sentinel_running = enabled
-    if enabled and (_sentinel_task is None or _sentinel_task.done()):
-        _sentinel_task = asyncio.create_task(_sentinel_monitor_loop())
-        print("Sentinel monitor loop started.")
-    elif not enabled and _sentinel_task:
-        _sentinel_task.cancel()
-        _sentinel_task = None
-        print("Sentinel monitor loop stopped.")
+async def recover_lost_tasks(silent_minutes: int = 5) -> int:
+    """Put back tasks whose swarm worker disappeared, for example because the server was restarted."""
+    async with transaction() as c:
+        rows = await c.fetch(
+            """
+            UPDATE tasks SET recoveries = recoveries + 1, claim_token = NULL, assigned_tool = NULL, updated_at = NOW(),
+                status = CASE WHEN recoveries >= $2 THEN 'failed' ELSE 'ready' END,
+                result_summary = CASE WHEN recoveries >= $2 THEN 'The server stopped three times while working on this task.' ELSE result_summary END
+            WHERE status = 'in_progress' AND claim_token IS NOT NULL AND updated_at < NOW() - make_interval(mins => $1)
+            RETURNING id, status
+            """, silent_minutes, MAX_RECOVERIES)
+        for row in rows:
+            text = "Put back in the queue: its worker disappeared" if row["status"] == "ready" else "Failed: its worker disappeared three times"
+            await events.record(row["id"], "status", text, conn=c)
+    return len(rows)
 
 
-def get_sentinel_status() -> bool:
-    return _sentinel_running
+async def touch_task(task_id: int) -> bool:
+    """A sign of life from a tool that works on a task."""
+    async with transaction() as c:
+        return bool(await c.fetchval(
+            "UPDATE tasks SET updated_at = NOW() WHERE id = $1 AND status = 'in_progress' RETURNING id", task_id))
+
+
+# ---- What a person can do with a task ----
+
+async def retry_task(task_id: int) -> None:
+    """Queue a stopped task again, or put it back behind the tasks it waits for."""
+    async with transaction() as c:
+        row = await c.fetchrow("SELECT status FROM tasks WHERE id = $1 FOR UPDATE", task_id)
+        if row is None:
+            raise LookupError(f"Task {task_id} not found.")
+        if row["status"] in ("in_progress", "done"):
+            raise ValueError(f"Task #{task_id} is {STATUS_TEXT[row['status']].lower()}, so it cannot be retried.")
+        waiting = await c.fetchval(
+            "SELECT COUNT(*) FROM task_dependencies d JOIN tasks p ON p.id = d.depends_on_id WHERE d.task_id = $1 AND p.status <> 'done'",
+            task_id)
+        await c.execute("UPDATE tasks SET recoveries = 0, retry_count = 0 WHERE id = $1", task_id)
+        await update_task_status(task_id, "blocked" if waiting else "ready", note="Queued again by you", conn=c)
+
+
+async def cancel_task(task_id: int) -> None:
+    async with transaction() as c:
+        status = await c.fetchval("SELECT status FROM tasks WHERE id = $1", task_id)
+        if status is None:
+            raise LookupError(f"Task {task_id} not found.")
+        if status in ("done", "cancelled"):
+            raise ValueError(f"Task #{task_id} is already {status}.")
+        await update_task_status(task_id, TaskStatus.CANCELLED, note="Cancelled by you", conn=c)

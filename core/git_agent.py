@@ -11,6 +11,10 @@ DEFAULT_USER_ID = "owner"
 GITHUB_REPO = re.compile(r"^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$")
 
 
+class NothingChanged(RuntimeError):
+    pass
+
+
 async def _get_github_pat(user_id: str = DEFAULT_USER_ID) -> str:
     from db.connection import get_connection
     from core.encryption import decrypt_key
@@ -30,6 +34,12 @@ def extract_owner_repo(repo_url: str) -> tuple[str, str]:
     if not match or match.group(2) in (".", ".."):
         raise ValueError("repo_url must look like https://github.com/owner/repo")
     return match.group(1), match.group(2)
+
+
+def normalize_repo_url(repo_url: str) -> str:
+    """One spelling per repository, so that two tasks for the same one are recognised."""
+    owner, repo = extract_owner_repo(repo_url)
+    return f"https://github.com/{owner}/{repo}"
 
 
 def slugify(text: str, limit: int = 50) -> str:
@@ -102,11 +112,27 @@ class GitAgent:
         await self._git("checkout", "-f", "-B", branch_name, f"origin/{self.base_branch}")
         await self._git("clean", "-fdx")
 
+    async def rebase_on_base(self) -> Optional[str]:
+        """Move the branch onto the newest default branch. Returns the new commit id, or None when it was up to date.
+
+        Raises RuntimeError when both sides changed the same lines.
+        """
+        await self._git("fetch", "origin", self.base_branch)
+        behind = await self._git("rev-list", "--count", f"HEAD..origin/{self.base_branch}")
+        if behind == "0":
+            return None
+        try:
+            await self._git("rebase", f"origin/{self.base_branch}")
+        except RuntimeError as e:
+            await self._git("rebase", "--abort")
+            raise RuntimeError(f"The change conflicts with newer work on {self.base_branch}.") from e
+        return await self._git("rev-parse", "HEAD")
+
     async def commit_changes(self, message: str) -> str:
         """Commit everything and return the commit id."""
         await self._git("add", "-A")
         if not await self._git("status", "--porcelain"):
-            raise RuntimeError("The generated files are identical to what is already in the repository.")
+            raise NothingChanged("The generated files are identical to what is already in the repository.")
         await self._git("commit", "-m", message)
         return await self._git("rev-parse", "HEAD")
 
@@ -146,6 +172,14 @@ class GitAgent:
                         pass
                     return number, open_prs[0]["html_url"]
             raise RuntimeError(f"Failed to create PR: {resp.status} - {error_text}")
+
+    async def get_pr(self, pr_number: int) -> dict:
+        async with aiohttp.ClientSession(headers=await self._headers()) as session:
+            async with session.get(f"{self.api_url}/pulls/{pr_number}") as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"GitHub could not show PR #{pr_number}: error {resp.status}")
+                data = await resp.json()
+        return {"merged": bool(data.get("merged")), "state": data["state"], "sha": data["head"]["sha"], "title": data["title"]}
 
     async def merge_pr(self, pr_number: int, title: str, tested_sha: str):
         """Merge, but only if the pull request still points at the commit that was tested."""

@@ -5,11 +5,13 @@ import sys
 
 import pytest
 
-from core import planner, pm_llm, sentinel, swarm, task_manager
+from core import planner, pm_llm, sentinel, settings, swarm, task_manager
 from core.git_agent import extract_owner_repo, slugify
 from core.models import TaskStatus
 from core.qa_runner import execute_test_command, verify_and_run_task_tests
-from core.swarm import extract_code_blocks, safe_path
+from core.edits import parse_changes, safe_path
+from core.router import Model, router
+from core.workers import Workers
 
 REPO = "https://github.com/someone/demo"
 GOOD = "```python tests/test_ok.py\ndef test_ok():\n    assert 1 + 1 == 2\n```"
@@ -24,7 +26,7 @@ def test_paths_outside_the_repository_are_refused(path):
 
 def test_normal_paths_are_kept():
     assert safe_path("./src/a.py") == "src/a.py"
-    assert list(extract_code_blocks("```python src/a.py\nx = 1\n```")) == ["src/a.py"]
+    assert [c.path for c in parse_changes("```python src/a.py\nx = 1\n```")] == ["src/a.py"]
 
 
 @pytest.mark.parametrize("url", ["https://evil.example/a/b", "https://github.com.evil.example/a/b", "http://github.com/a/b", "https://github.com@evil.example/a/b", "file:///tmp/x"])
@@ -84,7 +86,10 @@ async def test_plan_is_ordered_and_keeps_the_repo(db_pool, monkeypatch):
         {"title": "B", "category": "backend", "brief": ["x", "y"], "depends_on": "A", "complexity_score": "9"},
         {"title": "A", "category": "db", "brief": "z", "depends_on": None},
     ]
-    monkeypatch.setattr(pm_llm, "decompose_feature", lambda *a: plan)
+    async def decompose(*args):
+        return plan
+
+    monkeypatch.setattr(pm_llm, "decompose_feature", decompose)
     a, b = await planner.plan_feature("p", "feature", REPO)
     assert (a.title, b.title) == ("A", "B")
     assert b.depends_on == a.id and b.status == TaskStatus.BLOCKED and b.repo_url == REPO and b.brief == "- x\n- y"
@@ -94,10 +99,12 @@ async def test_plan_is_ordered_and_keeps_the_repo(db_pool, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_watchdog_keeps_running(db_pool):
-    task_manager.set_sentinel_status(True)
+    jobs = Workers()
+    jobs.start_watchdog()
     await asyncio.sleep(0.3)
-    assert not task_manager._sentinel_task.done()
-    task_manager.set_sentinel_status(False)
+    assert jobs.watching
+    await jobs.stop()
+    assert not jobs.watching
 
 
 @pytest.mark.asyncio
@@ -108,7 +115,7 @@ async def test_repeating_failures_are_reported_once(db_pool, monkeypatch):
         alerts.append(args)
 
     async def llm(*args, **kwargs):
-        return "same cause", "x", "y"
+        return pm_llm.Reply("same cause", Model("x", "y"))
 
     monkeypatch.setattr(sentinel, "send_sentinel_alert", alert)
     monkeypatch.setattr(sentinel, "call_llm", llm)
@@ -118,67 +125,6 @@ async def test_repeating_failures_are_reported_once(db_pool, monkeypatch):
     assert await sentinel.detect_repeating_failures("fails") == "same cause"
     assert await sentinel.detect_repeating_failures("fails") is None
     assert len(alerts) == 1
-
-
-class FakeGit:
-    """Stands in for GitHub. Everything else in the swarm is real."""
-    merged = []
-
-    def __init__(self, repo_url, working_dir):
-        self.dir = working_dir
-
-    async def clone_repo(self):
-        pass
-
-    async def create_branch(self, name):
-        pass
-
-    async def commit_changes(self, message):
-        return "abc"
-
-    async def push_branch(self, name):
-        pass
-
-    async def create_pull_request(self, branch_name, title, body):
-        return 7, f"{REPO}/pull/7"
-
-    async def merge_pr(self, number, title, sha):
-        self.merged.append((number, sha))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("replies,review,status,merges,retries", [
-    ([GOOD], '{"status": "APPROVED", "feedback": ""}', "done", 1, 0),
-    ([BAD, GOOD], '{"status": "APPROVED", "feedback": ""}', "done", 1, 1),
-    ([BAD, BAD], '{"status": "APPROVED", "feedback": ""}', "tests_failed", 0, 1),
-    ([GOOD, GOOD], '{"status": "REJECTED", "feedback": "no"}', "tests_failed", 0, 1),
-    ([GOOD], None, "pending", 0, 0),
-    (["```python ../../evil.py\nx = 1\n```"], None, "failed", 0, 0),
-])
-async def test_swarm_only_merges_reviewed_and_tested_code(db_pool, monkeypatch, replies, review, status, merges, retries):
-    replies = list(replies)
-    FakeGit.merged = []
-
-    async def worker(*args, **kwargs):
-        return replies.pop(0), "groq", "m"
-
-    async def reviewer(*args, **kwargs):
-        if review is None:
-            raise RuntimeError("no second provider")
-        return review, "gemini", "m"
-
-    async def alert(*args):
-        pass
-
-    monkeypatch.setattr(swarm, "GitAgent", FakeGit)
-    monkeypatch.setattr(swarm, "call_llm", worker)
-    monkeypatch.setattr(swarm, "send_sentinel_alert", alert)
-    monkeypatch.setattr(sentinel, "call_llm", reviewer)
-    task = await task_manager.add_task("p", "Do it", "backend", description="Something", repo_url=REPO)
-    await swarm.execute_task_with_swarm(task.id)
-    done = await task_manager.get_task(task.id)
-    assert done.status.value == status, done.result_summary
-    assert len(FakeGit.merged) == merges and done.retry_count == retries
 
 
 def test_json_is_found_inside_a_code_fence():

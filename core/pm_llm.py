@@ -1,284 +1,205 @@
-import os
+"""Calls to language models. Which model gets a call is decided in core/router.py."""
+import asyncio
+import contextvars
 import json
+import os
 import re
+import time
+from dataclasses import dataclass
+from typing import Optional
+
 import litellm
 
-# Disable litellm telemetry for privacy
+from core import events
+from core.router import Model, router
+from db.connection import transaction
+
 litellm.telemetry = False
-
-# We use litellm.completion which natively supports OpenAI-compatible endpoints
-# like Ollama/vLLM (our Primary) and commercial endpoints like Groq/Gemini (Fallback).
-
-# ==============================================================================
-# ARCHITECTURAL POLICY: Option A (Cloud-First for Hosted, Local for Dev)
-# - Local Ollama (http://localhost:11434/v1) is a developer convenience ONLY
-#   for local development via PRIMARY_PM_URL.
-# - It is NEVER a dependency of the hosted/Render service.
-# - On Render (or whenever Ollama is absent), the cloud fallback chain executes
-#   100% autonomously without requiring any tunnel or local machine uptime:
-#     Priority 1: Groq (via FALLBACK_PM_KEY / GROQ_API_KEY)
-#     Priority 2: Google AI Studio (via GEMINI_API_KEY)
-#     Priority 3: OpenRouter Free Tier (via OPENROUTER_API_KEY)
-# ==============================================================================
-
-import asyncio
-import logging
-from typing import Optional, Union, Tuple
-
-# Logger
-logger = logging.getLogger("orchestrator.pm_llm")
+litellm.suppress_debug_info = True
 
 LLM_TIMEOUT_SECONDS = 180
+ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
+MAX_MODELS_PER_CALL = 5
+
+# Who is thinking right now, for the control room: key -> {role, model, task_id}
+at_work: dict[object, dict] = {}
+# The task a call belongs to, so that its cost shows up in the task's history.
+current_task: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("current_task", default=None)
 
 
-async def call_llm(messages: list[dict], **options):
-    """Call the LLM in a thread, so the server keeps answering while it waits."""
-    return await asyncio.to_thread(_call_pm_llm, messages, **options)
+class NoModelAvailable(RuntimeError):
+    """No model could answer. `temporary` is True when waiting is likely to help."""
+
+    def __init__(self, message: str, temporary: bool):
+        super().__init__(message)
+        self.temporary = temporary
+
+
+@dataclass
+class Reply:
+    text: str
+    model: Model
+    call_id: Optional[int] = None
+
+
+def estimate_tokens(messages: list[dict]) -> int:
+    return sum(len(m["content"]) for m in messages) * 2 // 7   # about 3.5 characters per token in code
 
 
 def parse_json_reply(text: str) -> dict:
     """Read a JSON object from a reply, with or without a Markdown code fence around it."""
-    match = re.search(r"\{.*\}", text, re.DOTALL)
+    match = re.search(r"\{.*\}", re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL), re.DOTALL)
     if not match:
         raise ValueError("The reply contains no JSON object.")
-    return json.loads(match.group(0))
+    return json.loads(match.group(0), strict=False)
 
 
-def _normalize_openrouter_model(model_name: Optional[str], default_model: str) -> str:
-    """Ensures model names for OpenRouter include the openrouter/ prefix for litellm."""
-    val = (model_name or "").strip()
-    if not val:
-        val = default_model
-    if not val.startswith("openrouter/"):
-        val = f"openrouter/{val}"
-    return val
+def retry_after(error: Exception) -> Optional[float]:
+    """How long the provider asks us to wait, from the header or from the message."""
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    try:
+        return float(headers["retry-after"])
+    except (KeyError, TypeError, ValueError):
+        pass
+    match = re.search(r"(?:try again in|retry in|retryDelay\W+)\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:([\d.]+)s)?", str(error))
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes, seconds = (float(g or 0) for g in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
 
-def _call_pm_llm(
-    messages: list[dict],
-    require_json: bool = False,
-    is_sentinel: bool = False,
-    exclude_provider: Optional[str] = None,
-    return_metadata: bool = False
-) -> Union[str, Tuple[str, str, str]]:
-    """
-    Calls the PM/Worker/QA/Sentinel LLM using a cloud-first fallback chain.
-    If PRIMARY_PM_URL is provided (local dev), it attempts it first.
-    Otherwise, it immediately falls through to the free-tier cloud chain.
-    Supports provider exclusion for cross-model review and separate models for Worker vs Sentinel.
-    """
-    primary_url = (os.environ.get("PRIMARY_PM_URL") or "").strip()
-    primary_worker_model = (os.environ.get("PRIMARY_PM_MODEL") or "qwen2.5-coder:7b").strip()
-    primary_sentinel_model = (os.environ.get("PRIMARY_SENTINEL_MODEL") or "qwen2.5-coder:3b").strip()
-    primary_model = primary_sentinel_model if is_sentinel else primary_worker_model
 
-    groq_key = (os.environ.get("FALLBACK_PM_KEY") or os.environ.get("GROQ_API_KEY") or "").strip()
-    groq_model = (os.environ.get("FALLBACK_PM_MODEL") or "groq/openai/gpt-oss-20b").strip()
-
-    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    gemini_model = (os.environ.get("GEMINI_PM_MODEL") or "gemini/gemini-3.8-flash").strip()
-
-    openrouter_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
-    
-    # Separate Worker fallback and Sentinel review models on OpenRouter
-    openrouter_worker_model = _normalize_openrouter_model(
-        os.environ.get("OPENROUTER_PM_MODEL"),
-        "openrouter/qwen/qwen3-coder:free"
-    )
-    openrouter_sentinel_model = _normalize_openrouter_model(
-        os.environ.get("OPENROUTER_SENTINEL_MODEL"),
-        "openrouter/deepseek/deepseek-r1-distill:free"
-    )
-    openrouter_model = openrouter_sentinel_model if is_sentinel else openrouter_worker_model
-
-    excluded = (exclude_provider or "").strip().lower()
-
-    kwargs = {"messages": messages, "timeout": LLM_TIMEOUT_SECONDS}
+def _complete(model: Model, messages: list[dict], require_json: bool, tokens: int):
+    """One blocking request to one model."""
+    provider = router.providers[model.provider]
+    options = {"messages": messages, "timeout": LLM_TIMEOUT_SECONDS, "api_key": provider.key, "num_retries": 0}
+    if model.provider == "ollama":
+        # Ollama's own API is used because the OpenAI-compatible one silently cuts long prompts.
+        options |= {"model": f"ollama_chat/{model.name}", "num_ctx": model.context, "timeout": 600,
+                    "max_tokens": 4096,   # small models sometimes never stop
+                    "api_base": re.sub(r"/v1/?$", "", os.environ["PRIMARY_PM_URL"].strip())}
+    elif provider.base_url:
+        options |= {"model": f"openai/{model.name}", "api_base": provider.base_url}
+    else:
+        options["model"] = f"{model.provider}/{model.name}"
+    if provider.request_limit:
+        # Groq counts the reserved answer against the limit per minute.
+        options["max_tokens"] = max(1000, router.limit(model) - tokens - 300)
     if require_json:
-        kwargs["response_format"] = {"type": "json_object"}
-
-    # 1. Local Developer Convenience (Only attempted if explicitly configured in local .env)
-    if primary_url and excluded not in ("ollama", "local", "primary"):
         try:
-            print(f"PM LLM: Attempting Local Dev Provider ({primary_model} at {primary_url})")
-            model_name = primary_model if primary_model.startswith("openai/") else f"openai/{primary_model}"
-            response = litellm.completion(
-                model=model_name,
-                api_base=primary_url,
-                api_key="sk-dummy",
-                **kwargs
+            return litellm.completion(**options, response_format={"type": "json_object"})
+        except (litellm.BadRequestError, litellm.UnsupportedParamsError) as e:
+            if isinstance(e, litellm.ContextWindowExceededError):
+                raise
+            # Not every free model has a JSON mode. The prompt asks for JSON as well.
+    return litellm.completion(**options)
+
+
+async def _log(role: str, model: Model, started: float, usage=None, error: str = "") -> Optional[int]:
+    try:
+        async with transaction() as c:
+            return await c.fetchval(
+                """
+                INSERT INTO llm_calls (task_id, role, provider, model, ok, prompt_tokens, completion_tokens, duration_ms, error)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id
+                """,
+                current_task.get(), role, model.provider, model.name, not error,
+                getattr(usage, "prompt_tokens", 0) or 0, getattr(usage, "completion_tokens", 0) or 0,
+                int((time.monotonic() - started) * 1000), error[:1000] or None,
             )
-            content = response.choices[0].message.content
-            return (content, "ollama", primary_model) if return_metadata else content
-        except Exception as e:
-            print(f"PM LLM: Local dev provider unavailable or bypassed ({e}). Falling through to cloud chain...")
+    except Exception as e:
+        print(f"LLM: could not log the call: {e}")
+        return None
 
-    # 2. Cloud Fallback Chain
-    errors = []
 
-    # Priority 1: Groq
-    if groq_key and excluded != "groq":
+async def call_llm(
+    messages: list[dict], role: str, require_json: bool = False, light: bool = False,
+    avoid_family: str = "", last: tuple[str, ...] = (),
+) -> Reply:
+    """Ask the best model that is free right now, and move on to the next one when it fails."""
+    await router.ready()
+    tokens = estimate_tokens(messages)
+    needed = tokens + (1000 if light else ANSWER_TOKENS)
+    candidates = router.candidates(needed, light, avoid_family, last, role)
+    errors, temporary = [], router.next_free_in() is not None
+    for model in candidates[:MAX_MODELS_PER_CALL]:
+        started = time.monotonic()
+        router.started(model)
+        seat = object()
+        at_work[seat] = {"role": role, "model": model.id, "task_id": current_task.get()}
+        events.changed()
         try:
-            print(f"PM LLM: Calling Cloud Provider 1: Groq ({groq_model})")
-            os.environ["GROQ_API_KEY"] = groq_key
-            response = litellm.completion(
-                model=groq_model,
-                api_key=groq_key,
-                **kwargs
-            )
-            content = response.choices[0].message.content
-            return (content, "groq", groq_model) if return_metadata else content
+            response = await asyncio.to_thread(_complete, model, messages, require_json, tokens)
+            text = response.choices[0].message.content
+            if not (text or "").strip():
+                raise ValueError("The model returned an empty answer.")
         except Exception as e:
-            print(f"PM LLM: Groq failed ({e}). Proceeding to next cloud fallback...")
-            errors.append(f"Groq: {e}")
-
-    # Priority 2: Google Gemini (AI Studio)
-    if gemini_key and excluded not in ("gemini", "google"):
-        try:
-            print(f"PM LLM: Calling Cloud Provider 2: Google Gemini ({gemini_model})")
-            os.environ["GEMINI_API_KEY"] = gemini_key
-            response = litellm.completion(
-                model=gemini_model,
-                api_key=gemini_key,
-                **kwargs
-            )
-            content = response.choices[0].message.content
-            return (content, "gemini", gemini_model) if return_metadata else content
-        except Exception as e:
-            print(f"PM LLM: Gemini failed ({e}). Proceeding to next cloud fallback...")
-            errors.append(f"Gemini: {e}")
-
-    # Priority 3: OpenRouter Free Tier (Worker: qwen3-coder:free | Sentinel: deepseek-r1-distill:free)
-    if openrouter_key and excluded != "openrouter":
-        try:
-            role_label = "Sentinel Reviewer" if is_sentinel else "Worker Fallback"
-            print(f"PM LLM: Calling Cloud Provider 3: OpenRouter [{role_label}] ({openrouter_model})")
-            os.environ["OPENROUTER_API_KEY"] = openrouter_key
-            response = litellm.completion(
-                model=openrouter_model,
-                api_key=openrouter_key,
-                **kwargs
-            )
-            content = response.choices[0].message.content
-            return (content, "openrouter", openrouter_model) if return_metadata else content
-        except Exception as e:
-            print(f"PM LLM: OpenRouter failed ({e}).")
-            errors.append(f"OpenRouter ({openrouter_model}): {e}")
-
-    err_details = "; ".join(errors) if errors else "No active or unexcluded cloud provider keys configured."
-    raise RuntimeError(f"PM LLM Cloud Fallback Chain Exhausted: {err_details}")
+            status = 413 if isinstance(e, litellm.ContextWindowExceededError) else int(getattr(e, "status_code", 0) or 0)
+            message = str(e)
+            router.failed(model, status, message, retry_after(e))
+            await _log(role, model, started, error=message)
+            errors.append(f"{model.id}: {message[:200]}")
+            temporary = temporary or status in (0, 429) or status >= 500
+            print(f"LLM: {model.id} failed ({status or type(e).__name__}). Trying the next model.")
+            continue
+        finally:
+            at_work.pop(seat, None)
+            events.changed()
+        router.succeeded(model)
+        return Reply(text, model, await _log(role, model, started, getattr(response, "usage", None)))
+    if not candidates:
+        errors.append(
+            "no other model family is available" if avoid_family and router.candidates(needed, light)
+            else "every model is resting after a limit" if temporary
+            else f"no configured model can take about {needed} tokens"
+        )
+    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary)
 
 
-async def check_openrouter_health() -> dict:
-    """
-    Startup health check for OpenRouter configured models.
-    Calls whichever OpenRouter models are configured (Worker & Sentinel)
-    and logs a loud, prominent warning (not a silent failure) if it returns
-    a 'model not found', 404, or deprecation error.
-    """
-    openrouter_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
-    if not openrouter_key:
-        print("[OPENROUTER HEALTH-CHECK] OPENROUTER_API_KEY is not configured. Skipping OpenRouter model verification.")
-        return {"status": "skipped", "reason": "No API key configured"}
+HEAD_PROMPT = """You are the project head of a small software team. Split a feature request into tasks for your team.
 
-    worker_model = _normalize_openrouter_model(
-        os.environ.get("OPENROUTER_PM_MODEL"),
-        "openrouter/qwen/qwen3-coder:free"
-    )
-    sentinel_model = _normalize_openrouter_model(
-        os.environ.get("OPENROUTER_SENTINEL_MODEL"),
-        "openrouter/deepseek/deepseek-r1-distill:free"
-    )
-
-    models_to_check = [
-        ("Worker Fallback", worker_model, "OPENROUTER_PM_MODEL"),
-        ("Sentinel Reviewer", sentinel_model, "OPENROUTER_SENTINEL_MODEL"),
-    ]
-
-    results = {}
-    for role_name, model_name, env_var_name in models_to_check:
-        try:
-            print(f"[OPENROUTER HEALTH-CHECK] Verifying {role_name} model: '{model_name}'...")
-            # Run test completion in thread to avoid blocking asyncio event loop
-            await asyncio.to_thread(
-                litellm.completion,
-                model=model_name,
-                messages=[{"role": "user", "content": "ping"}],
-                max_tokens=1,
-                api_key=openrouter_key,
-                timeout=12
-            )
-            print(f"[OPENROUTER HEALTH-CHECK] [OK] {role_name} model '{model_name}' is verified and reachable.")
-            results[model_name] = {"status": "ok"}
-        except Exception as e:
-            err_str = str(e)
-            results[model_name] = {"status": "error", "error": err_str}
-            banner = (
-                "\n"
-                + "!" * 80 + "\n"
-                + f"[OPENROUTER WARNING] {role_name.upper()} MODEL FAILED HEALTH CHECK!\n"
-                + f"Configured Model: {model_name} (via {env_var_name})\n"
-                + f"Reported Error: {err_str}\n\n"
-                + "CRITICAL NOTICE: Free-tier model IDs on OpenRouter change, rotate, or deprecate frequently.\n"
-                + "Please verify active free models at: https://openrouter.ai/models?max_price=0\n"
-                + f"and update {env_var_name} in your environment variables or Render dashboard.\n"
-                + "!" * 80 + "\n"
-            )
-            print(banner, flush=True)
-            logging.getLogger("uvicorn.error").warning(banner)
-
-    return results
-
-def decompose_feature(project_id: str, feature_description: str, project_context: str) -> list[dict]:
-    """
-    Calls the PM LLM to break a feature description into a dependency-ordered list of tasks.
-    Returns a list of dicts: [{title, category, brief, acceptance_criteria, complexity_score, depends_on}]
-    """
-    system_prompt = """You are an elite, senior AI Project Manager. Your job is to decompose the user's feature request into a concrete, dependency-ordered list of development tasks.
+Your team, by category:
+- frontend: pages, components, styles
+- backend: APIs and business logic
+- database: schemas, migrations, queries
+- cloud: Docker, CI, deployment, configuration
+- testing: extra tests for code that already exists
+- docs: README files and guides
+- general: anything else
 
 Rules:
-1. Maximum 10 tasks.
-2. Each task MUST have:
-   - "title": Short string (≤80 chars)
-   - "category": One of [boilerplate, db, backend, frontend, infra, testing]
-   - "brief": A 2-3 sentence technical description of what needs to be built.
-   - "acceptance_criteria": A bulleted list of 2-4 strict criteria that must be met for this task to be considered complete.
-   - "complexity_score": An integer from 1 (very simple, e.g. scaffolding/HTML) to 5 (very complex, e.g. core architecture/security).
-   - "depends_on": The exact "title" of another task in this plan that must be completed first, or null if it has no dependencies.
-3. The dependencies MUST form a valid Directed Acyclic Graph (no cycles).
-4. Order matters: list the tasks from least-dependent to most-dependent (e.g. database schema first, then backend, then frontend).
+1. As few tasks as possible, at most 10. Each one is a complete, testable change that fits in one pull request.
+2. Every developer writes the tests for their own task. Do not create separate tasks for that.
+3. Look at the repository outline. Extend what is there instead of building it again, and name the files that matter.
+4. Repeat every number, name, limit and condition of the request in the brief or the criteria of the task it belongs to.
+5. complexity_score: 1 or 2 is work for a junior developer, 3 to 5 needs a senior. Prefer several small tasks to one hard task.
+6. depends_on lists the exact titles of the tasks that must be finished first. Tasks that do not need each other's result must not
+   depend on each other. No cycles.
 
-Output strictly valid JSON with a root key "tasks" containing the array of task objects.
-"""
+Answer with JSON only:
+{"tasks": [{"title": "at most 80 characters", "category": "one of the categories", "brief": "what to build and where, 2 to 4 sentences",
+"acceptance_criteria": ["2 to 4 facts that can be checked"], "complexity_score": 1, "depends_on": []}]}"""
 
-    user_prompt = f"""Project ID: {project_id}
 
-Existing Project Context:
-{project_context or 'No existing context.'}
+async def decompose_feature(project_id: str, feature_description: str, project_context: str, outline: str = "") -> list[dict]:
+    """Ask the project head for a plan. Returns the tasks as the model wrote them."""
+    reply = await call_llm([
+        {"role": "system", "content": HEAD_PROMPT},
+        {"role": "user", "content": (
+            f"Project: {project_id}\n\nWhat is known about the project:\n{project_context or 'Nothing yet.'}\n\n"
+            f"Repository outline:\n{outline or 'Not available.'}\n\nFeature:\n{feature_description}"
+        )},
+    ], role="head", require_json=True)
+    tasks = parse_json_reply(reply.text).get("tasks")
+    if not isinstance(tasks, list):
+        raise ValueError("The plan contains no list of tasks.")
+    return [t for t in tasks if isinstance(t, dict) and t.get("title")][:10]
 
-Feature to Decompose:
-{feature_description}
-"""
 
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt}
-    ]
-    
-    print("PM LLM: Planning feature decomposition...")
-    raw_response = _call_pm_llm(messages, require_json=True)
-    
-    try:
-        data = parse_json_reply(raw_response)
-        return data.get("tasks", [])
-    except Exception as e:
-        print(f"PM LLM: Failed to parse JSON response: {e}\nRaw Response: {raw_response}")
-        return []
-
-def resolve_escalation(task_id: int, task_brief: str, current_state: str, blocker_description: str, project_context: str) -> str:
+async def resolve_escalation(task_id: int, task_brief: str, current_state: str, blocker_description: str, project_context: str) -> str:
     """
     Calls the PM LLM to unblock an agent that has called escalate_to_pm.
     """
-    system_prompt = """You are an elite, senior AI Project Manager supervising a team of autonomous AI coding agents. 
+    system_prompt = """You are a senior project manager supervising a team of autonomous AI coding agents. 
 One of your agents has encountered a blocker and escalated the task to you.
 
 Your job is to read the context, analyze the blocker, and provide a concrete, actionable "Strategy Pivot" to unblock the agent. 
@@ -306,4 +227,4 @@ Provide the strategy pivot to unblock the agent:"""
     ]
     
     print(f"PM LLM: Resolving escalation for task {task_id}...")
-    return _call_pm_llm(messages)
+    return (await call_llm(messages, role="head")).text

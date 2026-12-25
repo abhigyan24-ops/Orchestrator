@@ -1,16 +1,19 @@
 import asyncio
+import re
 import uuid
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from db.connection import get_connection
-from core import planner
-from core.git_agent import extract_owner_repo
+from core import context_manager, events, planner, pm_llm, settings, team
+from core.git_agent import GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
+from core.router import router as model_router
+from core.task_manager import TaskLost, WITH_DEPENDENCIES, add_task, cancel_task, get_task, retry_task, update_task_status
+from core.workers import sync_pull_requests, workers
 from mcp_server.auth import verify_token
-from core.task_manager import add_task
 
 # Secure all endpoints in this router
 router = APIRouter(
@@ -29,19 +32,23 @@ class CredentialCreate(BaseModel):
 
 
 class TaskCreate(BaseModel):
-    project_id: str
-    title: str
-    category: str
+    project_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    category: str = "backend"
     description: Optional[str] = None
+    acceptance_criteria: Optional[str] = None
+    complexity_score: int = Field(default=2, ge=1, le=5)
+    depends_on: list[int] = []
     repo_url: Optional[str] = None
     branch: Optional[str] = None
     target_folder: Optional[str] = None
 
 
 class PlanFeatureRequest(BaseModel):
-    project_id: str
-    feature_description: str
-    repo_url: str
+    project_id: str = Field(min_length=1)
+    feature_description: str = Field(min_length=1)
+    repo_url: Optional[str] = None
+
 
 DEFAULT_USER_ID = "owner"
 
@@ -66,12 +73,15 @@ async def add_credential(cred: CredentialCreate):
                 """
                 INSERT INTO api_credentials (tool_name, account_label, api_key, sequence_order, status, tool_type, user_id)
                 VALUES ($1, $2, $3, $4, 'available', $5, $6)
+                ON CONFLICT (tool_name, account_label) DO UPDATE
+                SET api_key = EXCLUDED.api_key, status = 'available', tool_type = EXCLUDED.tool_type, sequence_order = EXCLUDED.sequence_order
                 """,
                 cred.tool_name, cred.account_label, encrypted_key, cred.sequence_order, cred.tool_type, DEFAULT_USER_ID
             )
-            return {"status": "success", "message": f"Credential for {cred.tool_name} added successfully."}
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
+    await model_router.ready(force=True)
+    return {"status": "success", "message": f"Credential for {cred.tool_name} added successfully."}
 
 
 @router.delete("/credentials/{cred_id}")
@@ -79,7 +89,46 @@ async def delete_credential(cred_id: int):
     """Delete a credential by ID."""
     async with get_connection() as conn:
         await conn.execute("DELETE FROM api_credentials WHERE id = $1 AND user_id = $2", cred_id, DEFAULT_USER_ID)
-        return {"status": "success"}
+    await model_router.ready(force=True)
+    return {"status": "success"}
+
+
+def _check_repo(repo_url: Optional[str]) -> None:
+    if repo_url:
+        try:
+            extract_owner_repo(repo_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/board")
+async def get_board():
+    """Everything the control room shows on its main page."""
+    async with get_connection() as conn:
+        tasks = await conn.fetch(f"""
+            SELECT * FROM ({WITH_DEPENDENCIES}) t
+            WHERE status NOT IN ('done', 'cancelled') OR updated_at > NOW() - INTERVAL '30 days'
+            ORDER BY id LIMIT 500
+        """)
+        latest = await conn.fetch("""
+            SELECT DISTINCT ON (e.task_id) e.task_id, e.message, e.created_at
+            FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.status = 'in_progress' ORDER BY e.task_id, e.id DESC
+        """)
+    hidden = ("claim_token", "result_summary", "description", "brief", "acceptance_criteria", "partial_summary")
+    return {
+        "version": events.version(),
+        "tasks": [{k: v for k, v in dict(t).items() if k not in hidden} for t in tasks],
+        "latest": {r["task_id"]: {"message": r["message"], "at": r["created_at"]} for r in latest},
+        "at_work": list(pm_llm.at_work.values()),
+        "swarm_enabled": workers.enabled,
+        "auto_merge": await settings.get("auto_merge"),
+    }
+
+
+@router.get("/changes")
+async def wait_for_changes(since: int = -1):
+    """Answers as soon as something changed after `since`, or after 15 seconds. Longer would hold up a shutdown."""
+    return {"version": await events.wait_for_change(since, 15)}
 
 
 @router.get("/tasks")
@@ -87,25 +136,37 @@ async def get_tasks():
     """Get all tasks for the dashboard."""
     async with get_connection() as conn:
         rows = await conn.fetch("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100")
-        return [dict(r) for r in rows]
+        return [{k: v for k, v in dict(r).items() if k != "claim_token"} for r in rows]
+
+
+@router.get("/tasks/{task_id}")
+async def get_task_details(task_id: int):
+    """One task with its history, the tasks around it and the model calls it needed."""
+    task = await get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
+    async with get_connection() as conn:
+        around = "SELECT t.id, t.title, t.status FROM task_dependencies d JOIN tasks t ON t.id = d.{} WHERE d.{} = $1 ORDER BY t.id"
+        parents = await conn.fetch(around.format("depends_on_id", "task_id"), task_id)
+        children = await conn.fetch(around.format("task_id", "depends_on_id"), task_id)
+        calls = await conn.fetch(
+            "SELECT role, provider, model, ok, outcome, prompt_tokens, completion_tokens, duration_ms, error, created_at "
+            "FROM llm_calls WHERE task_id = $1 ORDER BY id", task_id)
+    return {
+        "task": task.model_dump(), "events": await events.history(task_id),
+        "parents": [dict(r) for r in parents], "children": [dict(r) for r in children], "calls": [dict(r) for r in calls],
+    }
 
 
 @router.post("/tasks")
 async def create_new_task(task: TaskCreate):
     """Manually create a new task (e.g., from the dashboard)."""
+    _check_repo(task.repo_url)
     try:
-        new_task = await add_task(
-            project_id=task.project_id,
-            title=task.title,
-            category=task.category,
-            description=task.description,
-            repo_url=task.repo_url,
-            branch=task.branch,
-            target_folder=task.target_folder
-        )
-        return {"status": "success", "task": new_task.model_dump()}
-    except Exception as e:
+        new_task = await add_task(**task.model_dump())
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success", "task": new_task.model_dump()}
 
 
 planning_jobs = {}
@@ -114,8 +175,8 @@ _running_jobs = set()  # asyncio only keeps weak references to tasks
 
 async def background_plan_feature(job_id: str, req: PlanFeatureRequest):
     try:
-        await planner.plan_feature(req.project_id, req.feature_description, req.repo_url)
-        planning_jobs[job_id] = {"status": "completed"}
+        tasks = await planner.plan_feature(req.project_id, req.feature_description, req.repo_url)
+        planning_jobs[job_id] = {"status": "completed", "tasks": len(tasks)}
     except Exception as e:
         print(f"Background planning failed: {e}")
         planning_jobs[job_id] = {"status": "failed", "error": str(e)}
@@ -123,10 +184,7 @@ async def background_plan_feature(job_id: str, req: PlanFeatureRequest):
 @router.post("/plan_feature")
 async def api_plan_feature(req: PlanFeatureRequest):
     """Start the AI PM to generate a list of tasks in the background."""
-    try:
-        extract_owner_repo(req.repo_url)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    _check_repo(req.repo_url)
     job_id = str(uuid.uuid4())
     planning_jobs[job_id] = {"status": "processing"}
     
@@ -146,43 +204,139 @@ async def get_plan_feature_status(job_id: str):
 class SwarmToggle(BaseModel):
     enabled: bool
 
+
 @router.post("/swarm/toggle")
 async def toggle_swarm(req: SwarmToggle):
-    """Start or stop the autonomous Agent Swarm."""
-    from core.task_manager import set_swarm_status
-    set_swarm_status(req.enabled)
-    return {"status": "success", "swarm_enabled": req.enabled}
+    """Start or stop the swarm. The choice survives a restart."""
+    await settings.put("swarm_enabled", req.enabled)
+    if req.enabled:
+        workers.start_swarm()
+    else:
+        workers.stop_swarm()
+    return {"status": "success", "swarm_enabled": workers.enabled}
+
 
 @router.get("/swarm/status")
 async def get_swarm_status():
     """Get the current state of the Swarm."""
-    from core.task_manager import get_swarm_status
-    return {"swarm_enabled": get_swarm_status()}
+    return {"swarm_enabled": workers.enabled}
+
+
+@router.post("/swarm/auto_merge")
+async def toggle_auto_merge(req: SwarmToggle):
+    """Merge what passed the tests and the review, or leave every pull request for a person."""
+    await settings.put("auto_merge", req.enabled)
+    events.changed()
+    return {"status": "success", "auto_merge": req.enabled}
 
 
 @router.post("/tasks/retry_failed")
 async def retry_failed_tasks():
-    """Put stopped swarm tasks back in the queue. Tasks that still wait for another task stay where they are."""
+    """Put all stopped swarm tasks back in the queue. Tasks that still wait for another task stay blocked."""
     async with get_connection() as conn:
-        res = await conn.execute(
-            """
-            UPDATE tasks t SET status = 'ready', assigned_tool = NULL, updated_at = NOW()
-            WHERE repo_url IS NOT NULL AND (
-                status IN ('failed', 'tests_failed', 'stalled')
-                OR (status = 'blocked' AND EXISTS (
-                    SELECT 1 FROM tasks parent WHERE parent.id = t.depends_on AND parent.status = 'done'
-                ))
-            )
-            """
-        )
-        return {"status": "success", "message": res}
+        ids = [r["id"] for r in await conn.fetch(
+            "SELECT id FROM tasks WHERE repo_url IS NOT NULL AND status IN ('failed', 'tests_failed', 'stalled', 'blocked') ORDER BY id")]
+    for task_id in ids:
+        await retry_task(task_id)
+    return {"status": "success", "message": f"Checked {len(ids)} tasks."}
+
+
+async def _act(action, task_id: int, *args, **kwargs):
+    try:
+        await action(task_id, *args, **kwargs)
+    except (LookupError, TaskLost) as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"status": "success"}
+
+
+@router.post("/tasks/{task_id}/retry")
+async def retry_one_task(task_id: int):
+    return await _act(retry_task, task_id)
+
+
+@router.post("/tasks/{task_id}/cancel")
+async def cancel_one_task(task_id: int):
+    return await _act(cancel_task, task_id)
 
 
 @router.post("/tasks/{task_id}/done")
 async def mark_task_done(task_id: int):
     """Mark a task done and unblock its dependents."""
-    from core.task_manager import get_task, update_task_status
-    if not await get_task(task_id):
+    return await _act(update_task_status, task_id, TaskStatus.DONE, note="Marked as done by you")
+
+
+@router.post("/tasks/{task_id}/merge")
+async def merge_task(task_id: int):
+    """Merge the pull request of a task that waits for a person."""
+    task = await get_task(task_id)
+    if not task:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
-    await update_task_status(task_id, TaskStatus.DONE, assigned_agent="QA Agent")
-    return {"status": "success", "message": f"Task #{task_id} marked as done and dependents unblocked."}
+    number = re.search(r"/pull/(\d+)$", task.pr_url or "")
+    if task.status != TaskStatus.PENDING or not number or not task.repo_url:
+        raise HTTPException(status_code=409, detail="Only a task that waits for you and has a pull request can be merged here.")
+    git = GitAgent(task.repo_url, "")
+    try:
+        pr = await git.get_pr(int(number.group(1)))
+        if not pr["merged"]:
+            await git.merge_pr(int(number.group(1)), f"Task #{task.id}: {task.title}", pr["sha"])
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return await _act(update_task_status, task_id, TaskStatus.DONE, note="Merged by you")
+
+
+@router.post("/sync")
+async def sync_now():
+    """Look at the open pull requests on GitHub right away."""
+    await sync_pull_requests()
+    return {"status": "success"}
+
+
+# ---- Models and projects ----
+
+@router.get("/models")
+async def get_models():
+    """Which models the router can use, and how they have done so far."""
+    await model_router.ready()
+    async with get_connection() as conn:
+        usage = await conn.fetch("""
+            SELECT role, provider, model, COUNT(*) AS calls, COUNT(*) FILTER (WHERE NOT ok) AS errors,
+                   SUM(prompt_tokens + completion_tokens) AS tokens, ROUND(AVG(duration_ms) FILTER (WHERE ok)) AS ms
+            FROM llm_calls WHERE created_at > NOW() - INTERVAL '7 days' GROUP BY 1, 2, 3 ORDER BY calls DESC LIMIT 100
+        """)
+    return {"providers": model_router.overview(), "usage": [dict(r) for r in usage]}
+
+
+@router.get("/team")
+async def get_team():
+    """Who is on the team, and which models each role would get right now, best first."""
+    await model_router.ready()
+    roles = []
+    for key, role in team.ROLES.items():
+        best = model_router.candidates(role=key, light=role.light)[:3]
+        roles.append({"key": key, "title": role.title, "job": role.job, "small_models": role.light, "next": [m.id for m in best]})
+    return {"roles": roles}
+
+
+@router.post("/models/refresh")
+async def refresh_models():
+    await model_router.ready(force=True)
+    return {"providers": model_router.overview()}
+
+
+class ProjectContextUpdate(BaseModel):
+    architecture: Optional[str] = None
+    progress_log: Optional[str] = None
+    handoff_notes: Optional[str] = None
+
+
+@router.get("/projects/{project_id}/context")
+async def get_project_context(project_id: str):
+    context = await context_manager.get_context(project_id)
+    return context.model_dump() if context else {"project_id": project_id, "architecture": "", "progress_log": "", "handoff_notes": ""}
+
+
+@router.put("/projects/{project_id}/context")
+async def put_project_context(project_id: str, update: ProjectContextUpdate):
+    return (await context_manager.upsert_context(project_id, **update.model_dump())).model_dump()

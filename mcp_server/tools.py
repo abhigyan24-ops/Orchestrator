@@ -1,9 +1,41 @@
-import asyncio
 import json
 from mcp_server.server import mcp
 from core import task_manager
 from core import context_manager
+from core import events
 from core import planner
+
+
+async def _handoff(task) -> dict:
+    """The task, and what the tasks before it left behind. Saves the next tool from asking around."""
+    before = [await task_manager.get_task(i) for i in task.dependencies]
+    return task.model_dump() | {"finished_before_this": [
+        {"id": t.id, "title": t.title, "pr_url": t.pr_url, "result": (t.result_summary or "")[:1500]} for t in before if t
+    ]}
+
+
+@mcp.tool()
+async def get_task_details(task_id: int) -> str:
+    """
+    One task in full: description, acceptance criteria, results of the tasks it depended on, and its history.
+    """
+    task = await task_manager.get_task(task_id)
+    if not task:
+        return json.dumps({"error": f"Task {task_id} not found."})
+    history = [{"at": e["created_at"], "what": e["message"]} for e in await events.history(task_id)]
+    return json.dumps(await _handoff(task) | {"history": history[-40:]}, default=str)
+
+
+@mcp.tool()
+async def report_status(task_id: int, message: str) -> str:
+    """
+    Say what you are doing on a task you hold. Call this every few minutes during long work:
+    a task without a sign of life for 25 minutes is marked as stalled.
+    """
+    if not await task_manager.touch_task(task_id):
+        return json.dumps({"error": f"Task {task_id} is not in progress."})
+    await events.record(task_id, "note", message)
+    return json.dumps({"status": "ok"})
 
 
 @mcp.tool()
@@ -16,8 +48,7 @@ async def get_next_task(project_id: str, tool_name: str, available_models: list[
     task = await task_manager.get_next_task(project_id, tool_name, available_models)
     if not task:
         return json.dumps({"message": f"No ready tasks found for {tool_name} on project {project_id} matching capability."})
-    
-    return task.model_dump_json()
+    return json.dumps(await _handoff(task), default=str)
 
 
 @mcp.tool()
@@ -50,19 +81,23 @@ async def create_task(
     title: str, 
     category: str, 
     description: str = "", 
-    depends_on: int = None, 
+    depends_on: int | list[int] = None, 
     repo_url: str = None, 
     branch: str = None, 
     target_folder: str = None, 
-    base_branch: str = "main"
+    base_branch: str = "main",
+    acceptance_criteria: str = None,
+    complexity_score: int = 2
 ) -> str:
     """
     Add a new task to the orchestrator queue.
-    If depends_on is provided, this task will be BLOCKED until the dependent task succeeds.
+    depends_on takes one task id or a list. The task stays BLOCKED until all of them are done.
+    complexity_score goes from 1 (simple) to 5 (hard) and decides how strong a model has to be.
     """
     task = await task_manager.add_task(
         project_id, title, category, description=description, depends_on=depends_on, repo_url=repo_url,
-        branch=branch, target_folder=target_folder, base_branch=base_branch
+        branch=branch, target_folder=target_folder, base_branch=base_branch,
+        acceptance_criteria=acceptance_criteria, complexity_score=min(5, max(1, complexity_score))
     )
     return task.model_dump_json()
 
@@ -140,8 +175,7 @@ async def escalate_to_pm(task_id: int, current_state: str, blocker_description: 
     ctx = await context_manager.get_context(task.project_id)
     ctx_str = ctx.model_dump_json() if ctx else ""
     
-    strategy = await asyncio.to_thread(
-        pm_llm.resolve_escalation,
+    strategy = await pm_llm.resolve_escalation(
         task_id=task.id, 
         task_brief=task.brief or task.title, 
         current_state=current_state, 

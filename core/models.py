@@ -16,6 +16,7 @@ class TaskStatus(str, Enum):
     WAITING_QUOTA = "waiting_quota"
     TESTS_FAILED = "tests_failed"
     STALLED = "stalled"
+    CANCELLED = "cancelled"
 
 
 class CredentialStatus(str, Enum):
@@ -69,6 +70,7 @@ class Task(BaseModel):
     assigned_tool: Optional[str] = None
     assigned_model: Optional[str] = None
     depends_on: Optional[int] = None
+    dependencies: list[int] = []
     repo_url: Optional[str] = None
     branch: Optional[str] = None
     target_folder: Optional[str] = None
@@ -77,6 +79,7 @@ class Task(BaseModel):
     result_summary: Optional[str] = None
     retry_count: int = 0
     worker_provider: Optional[str] = None
+    recoveries: int = 0
     created_at: datetime
     updated_at: datetime
 

@@ -1,420 +1,551 @@
-const API_BASE = '/api';
+'use strict';
 
-// Titles, labels and statuses come from people, other tools and language models, so they never go in as HTML.
-function escapeHtml(value) {
-    const div = document.createElement('div');
-    div.textContent = value ?? '';
-    return div.innerHTML.replace(/"/g, '&quot;');
-}
+// ---- Small helpers ----
 
-function reportError(e) {
-    alert(e.message);
-}
-let authToken = localStorage.getItem('mcp_auth_token');
+const $ = id => document.getElementById(id);
 
-// DOM Elements
-const loginScreen = document.getElementById('login-screen');
-const dashboard = document.getElementById('dashboard');
-const authInput = document.getElementById('auth-token');
-const loginBtn = document.getElementById('login-btn');
-const loginError = document.getElementById('login-error');
-const logoutBtn = document.getElementById('logout-btn');
-
-const navBtns = document.querySelectorAll('.nav-btn');
-const tabContents = document.querySelectorAll('.tab-content');
-
-const credTableBody = document.querySelector('#cred-table tbody');
-const taskTableBody = document.querySelector('#task-table tbody');
-
-// Modals
-const showAddCredBtn = document.getElementById('show-add-cred-modal');
-const addCredModal = document.getElementById('add-cred-modal');
-const addCredForm = document.getElementById('add-cred-form');
-
-const showAddTaskBtn = document.getElementById('show-add-task-modal');
-const addTaskModal = document.getElementById('add-task-modal');
-const addTaskForm = document.getElementById('add-task-form');
-
-const showPlanFeatureBtn = document.getElementById('show-plan-feature-modal');
-const planFeatureModal = document.getElementById('plan-feature-modal');
-const planFeatureForm = document.getElementById('plan-feature-form');
-
-const swarmToggleBtn = document.getElementById('swarm-toggle-btn');
-let swarmEnabled = false;
-
-const modalCloseBtns = document.querySelectorAll('.modal-close');
-
-// --- Init & Auth ---
-async function init() {
-    if (authToken) {
-        const valid = await checkToken(authToken);
-        if (valid) {
-            showDashboard();
-            return;
-        }
+// Builds an element. Text is always added as text, never as HTML, because titles, diffs and reviews come from
+// language models and other people.
+function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+        if (value == null || value === false) continue;
+        if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+        else if (key === 'class') el.className = value;
+        else el.setAttribute(key, value === true ? '' : value);
     }
-    showLogin();
+    el.append(...children.flat(3).filter(c => c != null && c !== false));
+    return el;
 }
 
-async function checkToken(token) {
-    try {
-        const res = await fetch(`${API_BASE}/credentials`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-        });
-        return res.ok;
-    } catch (e) {
-        return false;
-    }
+// Only web addresses become links. A stored "javascript:" address stays plain text.
+function link(url, text) {
+    return /^https?:\/\//.test(url || '') ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text || url) : h('span', {}, text || url || '');
 }
 
-loginBtn.addEventListener('click', async () => {
-    const token = authInput.value.trim();
-    if (!token) return;
-    
-    loginBtn.textContent = 'Verifying...';
-    const valid = await checkToken(token);
-    
-    if (valid) {
-        authToken = token;
-        localStorage.setItem('mcp_auth_token', token);
-        loginError.classList.add('hidden');
-        showDashboard();
-    } else {
-        loginError.classList.remove('hidden');
-    }
-    loginBtn.textContent = 'Log in';
-});
+let token = localStorage.getItem('mcp_auth_token');
 
-logoutBtn.addEventListener('click', () => {
-    authToken = null;
-    localStorage.removeItem('mcp_auth_token');
-    showSetupValues(null);
-    showLogin();
-});
-
-function showDashboard() {
-    loginScreen.classList.add('hidden');
-    dashboard.classList.remove('hidden');
-    showSetupValues(authToken);
-    loadCredentials().catch(reportError);
-    loadTasks().catch(reportError);
-    apiCall('/swarm/status').then(res => {
-        swarmEnabled = res.swarm_enabled;
-        updateSwarmUI();
-    }).catch(reportError);
-}
-
-// The setup snippets show this server's address, and your token only while you are logged in.
-document.querySelectorAll('.setup-panel code').forEach(code => { code.dataset.template = code.textContent; });
-
-function showSetupValues(token) {
-    document.querySelectorAll('.setup-panel code').forEach(code => {
-        code.textContent = code.dataset.template
-            .replaceAll('YOUR_SERVER', location.origin)
-            .replaceAll('YOUR_MCP_AUTH_TOKEN', token || 'YOUR_MCP_AUTH_TOKEN');
+async function api(path, options = {}) {
+    const response = await fetch('/api' + path, {
+        ...options,
+        body: options.body && JSON.stringify(options.body),
+        headers: { Authorization: `Bearer ${token}`, ...(options.body && { 'Content-Type': 'application/json' }) },
     });
-}
-
-function showLogin() {
-    dashboard.classList.add('hidden');
-    loginScreen.classList.remove('hidden');
-}
-
-// --- Navigation ---
-navBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-        navBtns.forEach(b => b.classList.remove('active'));
-        tabContents.forEach(t => t.classList.remove('active'));
-        
-        btn.classList.add('active');
-        document.getElementById(`${btn.dataset.tab}-tab`).classList.add('active');
-    });
-});
-
-// --- Modal Handlers ---
-showAddCredBtn.addEventListener('click', () => addCredModal.classList.remove('hidden'));
-showAddTaskBtn.addEventListener('click', () => addTaskModal.classList.remove('hidden'));
-if (showPlanFeatureBtn) {
-    showPlanFeatureBtn.addEventListener('click', () => planFeatureModal.classList.remove('hidden'));
-}
-
-modalCloseBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-        addCredModal.classList.add('hidden');
-        addTaskModal.classList.add('hidden');
-        if (planFeatureModal) planFeatureModal.classList.add('hidden');
-    });
-});
-
-if (swarmToggleBtn) {
-    swarmToggleBtn.addEventListener('click', async () => {
-        swarmEnabled = !swarmEnabled;
-        updateSwarmUI();
-        try {
-            await apiCall('/swarm/toggle', { method: 'POST', body: { enabled: swarmEnabled } });
-        } catch(e) {
-            swarmEnabled = !swarmEnabled; // revert on fail
-            updateSwarmUI();
-            alert("Failed to toggle Swarm. Check connection.");
-        }
-    });
-}
-
-const retryFailedBtn = document.getElementById('retry-failed-btn');
-if (retryFailedBtn) {
-    retryFailedBtn.addEventListener('click', async () => {
-        const oldText = retryFailedBtn.textContent;
-        retryFailedBtn.textContent = 'Retrying...';
-        try {
-            await apiCall('/tasks/retry_failed', { method: 'POST' });
-            await loadTasks();
-        } catch(e) {
-            alert('Failed to retry tasks: ' + e.message);
-        } finally {
-            retryFailedBtn.textContent = oldText;
-        }
-    });
-}
-
-function updateSwarmUI() {
-    if (swarmEnabled) {
-        swarmToggleBtn.textContent = 'Stop Swarm';
-        swarmToggleBtn.style.background = 'rgba(220, 38, 38, 0.2)';
-        swarmToggleBtn.style.color = 'var(--error)';
-        swarmToggleBtn.style.borderColor = 'var(--error)';
-    } else {
-        swarmToggleBtn.textContent = 'Start Swarm';
-        swarmToggleBtn.style.background = '';
-        swarmToggleBtn.style.color = 'var(--accent)';
-        swarmToggleBtn.style.borderColor = 'var(--accent)';
+    if (response.status === 401 || response.status === 403) {
+        signOut();
+        throw new Error('The token is not valid any more.');
     }
-}
-
-// --- API Interactions ---
-async function apiCall(endpoint, options = {}) {
-    if (!options.headers) options.headers = {};
-    options.headers['Authorization'] = `Bearer ${authToken}`;
-    if (options.body && !(options.body instanceof FormData)) {
-        options.headers['Content-Type'] = 'application/json';
-        if (typeof options.body === 'object') {
-            options.body = JSON.stringify(options.body);
-        }
-    }
-    const res = await fetch(`${API_BASE}${endpoint}`, options);
-    if (res.status === 401) {
-        logoutBtn.click();
-        throw new Error("Unauthorized");
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        throw new Error(typeof data.detail === 'string' ? data.detail : `The server answered with error ${res.status}.`);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const detail = Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(', ') : data.detail;
+        throw new Error(detail || `The server answered with ${response.status}.`);
     }
     return data;
 }
+const post = (path, body = {}) => api(path, { method: 'POST', body });
 
-// Credentials
-async function loadCredentials() {
-    const creds = await apiCall('/credentials');
-    credTableBody.innerHTML = '';
-    
-    if (creds.length === 0) {
-        credTableBody.innerHTML = '<tr><td colspan="5">No credentials configured.</td></tr>';
-        return;
-    }
-
-    creds.forEach(c => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td><strong>${escapeHtml(c.tool_name)}</strong></td>
-            <td>${escapeHtml(c.account_label)}</td>
-            <td>${escapeHtml(c.tool_type)}</td>
-            <td><span class="status-badge status-${escapeHtml(c.status)}">${escapeHtml(c.status.replaceAll('_', ' '))}</span></td>
-            <td><button class="delete-btn" onclick="deleteCred(${c.id})">Delete</button></td>
-        `;
-        credTableBody.appendChild(tr);
-    });
+let toastTimer;
+function toast(text, bad = false) {
+    $('toast').textContent = text;
+    $('toast').className = `toast shown${bad ? ' bad' : ''}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('toast').className = 'toast'; }, bad ? 8000 : 4000);
 }
 
-addCredForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const payload = {
-        tool_name: document.getElementById('cred-tool').value,
-        account_label: document.getElementById('cred-label').value,
-        api_key: document.getElementById('cred-key').value,
-        tool_type: document.getElementById('cred-type').value
-    };
-    
-    try {
-        await apiCall('/credentials', { method: 'POST', body: payload });
-    } catch (err) {
-        return reportError(err);
-    }
-    addCredForm.reset();
-    addCredModal.classList.add('hidden');
-    loadCredentials();
-});
-
-window.deleteCred = async function(id) {
-    if (!confirm('Are you sure you want to delete this credential?')) return;
-    try {
-        await apiCall(`/credentials/${id}`, { method: 'DELETE' });
-        await loadCredentials();
-    } catch (err) {
-        reportError(err);
-    }
-};
-
-// Tasks
-async function loadTasks() {
-    const tasks = await apiCall('/tasks');
-    taskTableBody.innerHTML = '';
-    
-    if (tasks.length === 0) {
-        taskTableBody.innerHTML = '<tr><td colspan="7">No tasks found.</td></tr>';
-        return;
-    }
-
-    tasks.forEach(t => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td>#${t.id}</td>
-            <td>${escapeHtml(t.project_id)}</td>
-            <td>${escapeHtml(t.title)}</td>
-            <td>Tier ${t.complexity_score || 1}</td>
-            <td><span class="status-badge status-${escapeHtml(t.status)}">${escapeHtml(t.status.replaceAll('_', ' '))}</span></td>
-            <td>${escapeHtml(t.assigned_tool || '-')}</td>
-            <td>${new Date(t.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
-        `;
-        taskTableBody.appendChild(tr);
-    });
-}
-
-addTaskForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const payload = {
-        project_id: document.getElementById('task-project').value,
-        title: document.getElementById('task-title').value,
-        category: document.getElementById('task-category').value,
-        description: document.getElementById('task-desc').value,
-        repo_url: document.getElementById('task-repo').value || null
-    };
-    
-    try {
-        await apiCall('/tasks', { method: 'POST', body: payload });
-    } catch (err) {
-        return reportError(err);
-    }
-    addTaskForm.reset();
-    addTaskModal.classList.add('hidden');
-    loadTasks();
-    
-    // Switch to tasks tab
-    document.querySelector('[data-tab="tasks"]').click();
-});
-
-if (planFeatureForm) {
-    planFeatureForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const btn = document.getElementById('plan-submit-btn');
-        const originalText = btn.textContent;
-        btn.textContent = 'Starting...';
-        btn.disabled = true;
-        
-        const payload = {
-            project_id: document.getElementById('plan-project').value,
-            repo_url: document.getElementById('plan-repo').value,
-            feature_description: document.getElementById('plan-desc').value
-        };
-        
+// Runs an action behind a button: no double clicks, and errors are shown.
+function run(action, done) {
+    return async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
         try {
-            const res = await apiCall('/plan_feature', { method: 'POST', body: payload });
-            const jobId = res.job_id;
-            
-            btn.textContent = 'Planning (0s)...';
-            let elapsed = 0;
-            
-            const pollInterval = setInterval(async () => {
-                elapsed += 2;
-                btn.textContent = `Planning (${elapsed}s)...`;
-                
-                try {
-                    const statusRes = await apiCall(`/plan_feature/${jobId}`);
-                    if (statusRes.status === 'completed') {
-                        clearInterval(pollInterval);
-                        planFeatureForm.reset();
-                        planFeatureModal.classList.add('hidden');
-                        loadTasks();
-                        document.querySelector('[data-tab="tasks"]').click();
-                        btn.textContent = originalText;
-                        btn.disabled = false;
-                    } else if (statusRes.status === 'failed') {
-                        clearInterval(pollInterval);
-                        alert("Planning failed: " + statusRes.error);
-                        btn.textContent = originalText;
-                        btn.disabled = false;
-                    }
-                } catch (pollErr) {
-                    console.warn("Poll error:", pollErr);
-                }
-            }, 2000);
-            
-        } catch (err) {
-            reportError(err);
-            btn.textContent = originalText;
-            btn.disabled = false;
+            await action();
+            if (done) toast(done);
+        } catch (e) {
+            toast(e.message, true);
+        } finally {
+            button.disabled = false;
+        }
+    };
+}
+
+function ago(time) {
+    const seconds = Math.max(0, (Date.now() - new Date(time)) / 1000);
+    if (seconds < 60) return 'just now';
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+    return new Date(time).toLocaleDateString();
+}
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const shortModel = id => id.slice(id.indexOf('/') + 1).split('/').pop().replace(/:free$/, '');
+
+// ---- What the words mean ----
+
+const BAYS = [
+    ['Waiting', ['ready', 'blocked', 'waiting_quota'], 'Nothing is waiting.'],
+    ['Working', ['in_progress'], 'Nobody is working on a task.'],
+    ['Needs you', ['pending', 'failed', 'tests_failed', 'stalled'], 'Nothing needs you.'],
+    ['Finished', ['done', 'cancelled'], 'Finished tasks appear here.'],
+];
+const STATUS = {
+    ready: 'Ready to start', blocked: 'Waits for other tasks', waiting_quota: 'Waits for free quota', in_progress: 'In progress',
+    pending: 'Needs your decision', failed: 'Failed', tests_failed: 'Not good enough yet', stalled: 'No sign of life',
+    done: 'Done', cancelled: 'Cancelled',
+};
+const DEVELOPER = {
+    frontend: 'frontend', ui: 'frontend', css: 'frontend', html: 'frontend', design: 'frontend', backend: 'backend', api: 'backend', server: 'backend',
+    database: 'database', db: 'database', sql: 'database', migration: 'database', cloud: 'cloud', infra: 'cloud', devops: 'cloud', ci: 'cloud', deployment: 'cloud',
+    docs: 'docs', documentation: 'docs', writing: 'docs', testing: 'tester', tests: 'tester', test: 'tester', qa: 'tester',
+};
+const developer = category => DEVELOPER[(category || '').toLowerCase()] || 'general';
+
+// ---- State ----
+
+let board = null;
+let roles = [];
+let project = localStorage.getItem('project') || '';
+let view = localStorage.getItem('view') || 'bays';
+let openTask = null;
+let listening = 0;
+
+const visible = () => board.tasks.filter(t => !project || t.project_id === project);
+
+// ---- Board ----
+
+function seat(role) {
+    const work = board.at_work.filter(w => w.role === role.key);
+    const task = work.length && board.tasks.find(t => t.id === work[0].task_id);
+    return h('li', { class: `seat${work.length ? ' busy' : ''}`, 'data-dev': role.key, title: role.job },
+        h('strong', {}, role.title),
+        work.length
+            ? h('span', {}, shortModel(work[0].model), task && ` on #${task.id}`, work.length > 1 && ` and ${work.length - 1} more`)
+            : h('span', {}, 'free'));
+}
+
+function strip(t) {
+    const working = t.status === 'in_progress';
+    const open = t.dependencies.filter(id => {
+        const parent = board.tasks.find(x => x.id === id);
+        return parent && parent.status !== 'done';
+    });
+    let line = STATUS[t.status] || t.status;
+    if (working && board.latest[t.id]) line = board.latest[t.id].message;
+    if (t.status === 'blocked' && open.length) line = `Waits for ${open.map(id => '#' + id).join(', ')}`;
+    return h('li', {},
+        h('button', { class: `strip ${t.status}`, 'data-dev': developer(t.category), onclick: () => showTask(t.id) },
+            h('span', { class: 'number' }, `#${t.id}`),
+            h('span', { class: 'title' }, t.title),
+            h('span', { class: 'line' }, line),
+            h('span', { class: 'time' }, ago(t.updated_at || t.created_at))));
+}
+
+// Tasks from left to right in the order they have to happen, with a line to each task that waits for them.
+function map(tasks) {
+    const byId = new Map(tasks.map(t => [t.id, t])), depth = new Map();
+    const level = (t, seen = new Set()) => {
+        if (depth.has(t.id)) return depth.get(t.id);
+        if (seen.has(t.id)) return 0;
+        seen.add(t.id);
+        const value = Math.max(-1, ...t.dependencies.filter(id => byId.has(id)).map(id => level(byId.get(id), seen))) + 1;
+        depth.set(t.id, value);
+        return value;
+    };
+    const rows = [], at = new Map(), W = 250, H = 66;
+    for (const t of tasks) {
+        const x = level(t);
+        rows[x] = (rows[x] || 0) + 1;
+        at.set(t.id, [x * W, (rows[x] - 1) * H]);
+    }
+    const width = rows.length * W, height = Math.max(1, ...rows) * H;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', width);
+    svg.setAttribute('height', height);
+    svg.setAttribute('aria-hidden', 'true');
+    for (const t of tasks) for (const id of t.dependencies.filter(id => at.has(id))) {
+        const [a, b] = at.get(id), [c, d] = at.get(t.id), y1 = b + 25, y2 = d + 25;
+        const path = document.createElementNS(svg.namespaceURI, 'path');
+        path.setAttribute('d', `M${a + 200} ${y1}C${a + 226} ${y1} ${c - 26} ${y2} ${c} ${y2}`);
+        if (byId.get(id).status === 'done') path.setAttribute('class', 'open');
+        svg.append(path);
+    }
+    return h('div', { class: 'map', tabindex: 0, role: 'region', 'aria-label': 'Order of the tasks' }, h('div', { style: `width:${width}px;height:${height}px` }, svg,
+        tasks.map(t => h('button', {
+            class: `node ${t.status}`, 'data-dev': developer(t.category), style: `left:${at.get(t.id)[0]}px;top:${at.get(t.id)[1]}px`,
+            title: t.title, onclick: () => showTask(t.id),
+        }, h('b', {}, `#${t.id} ${t.title}`), h('span', {}, STATUS[t.status] || t.status)))));
+}
+
+function drawBoard() {
+    const projects = [...new Set(board.tasks.map(t => t.project_id))].sort();
+    if (project && !projects.includes(project)) project = '';
+    const tasks = visible(), stopped = tasks.some(t => ['failed', 'tests_failed', 'stalled'].includes(t.status));
+    const setView = name => () => { view = name; localStorage.setItem('view', name); draw(); };
+
+    const parts = [
+        h('section', { 'aria-label': 'The team right now' }, h('ul', { class: 'bench' }, roles.map(seat))),
+        h('div', { class: 'tools' },
+            h('button', { class: 'primary', onclick: planForm }, 'Plan a feature'),
+            h('button', { onclick: taskForm }, 'Add one task'),
+            stopped && h('button', { onclick: run(() => post('/tasks/retry_failed'), 'Stopped tasks are back in the queue.') }, 'Retry stopped tasks'),
+            h('span', { class: 'gap' }),
+            projects.length > 1 && h('select', { 'aria-label': 'Project', onchange: e => { project = e.target.value; localStorage.setItem('project', project); draw(); } },
+                h('option', { value: '' }, 'All projects'), projects.map(p => h('option', { value: p, selected: p === project }, p))),
+            h('div', { class: 'choice', role: 'group', 'aria-label': 'View' },
+                h('button', { 'aria-pressed': String(view === 'bays'), onclick: setView('bays') }, 'Bays'),
+                h('button', { 'aria-pressed': String(view === 'map'), onclick: setView('map') }, 'Order')),
+            h('label', { class: 'check' },
+                h('input', { type: 'checkbox', checked: board.auto_merge, onchange: async e => {
+                    try { await post('/swarm/auto_merge', { enabled: e.target.checked }); } catch (error) { toast(error.message, true); }
+                } }), 'Merge approved work without asking me')),
+    ];
+    if (!tasks.length) {
+        parts.push(h('div', { class: 'empty' }, h('h2', {}, 'Give the team its first job'),
+            h('p', {}, 'Describe a feature and name a GitHub repository. The project head splits it into tasks, the developers write and test the code, and a reviewer checks it before it is merged.'),
+            h('button', { class: 'primary', onclick: planForm }, 'Plan a feature')));
+    } else if (view === 'map') {
+        parts.push(map(tasks.filter(t => t.status !== 'cancelled')));
+    } else {
+        parts.push(h('div', { class: 'bays' }, BAYS.map(([name, statuses, empty]) => {
+            const mine = tasks.filter(t => statuses.includes(t.status));
+            if (name === 'Finished') mine.sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+            return h('section', { class: `bay${name === 'Needs you' && mine.length ? ' calls' : ''}` },
+                h('h2', {}, name, ' ', h('span', {}, mine.length || '')),
+                mine.length ? h('ul', {}, mine.slice(0, 40).map(strip)) : h('p', {}, empty),
+                mine.length > 40 && h('p', {}, `And ${mine.length - 40} more.`));
+        })));
+    }
+    return parts;
+}
+
+// ---- One task ----
+
+function diffView(text) {
+    return h('pre', { class: 'diff', tabindex: 0 }, text.split('\n').map(line => {
+        const kind = /^(\+\+\+|---)/.test(line) ? 'file' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : line.startsWith('@@') ? 'at' : '';
+        return h('span', { class: kind }, line + '\n');
+    }));
+}
+
+async function showTask(id) {
+    openTask = id;
+    await drawTask();
+}
+
+async function drawTask() {
+    const id = openTask;
+    if (id === null) return;
+    let data;
+    try { data = await api(`/tasks/${id}`); } catch (e) { toast(e.message, true); return; }
+    if (openTask !== id) return;
+    const { task: t, events, parents, children, calls } = data, drawer = $('drawer');
+    const opened = new Set([...drawer.querySelectorAll('details[open]')].map(d => d.dataset.id));
+    const keep = drawer.open && drawer.dataset.id === String(id), scroll = drawer.scrollTop;
+    const focus = keep && document.activeElement?.dataset?.focus;
+
+    const act = (name, text, done, main) => h('button', { class: main ? 'primary' : '', 'data-focus': name, onclick: run(async () => {
+        await post(`/tasks/${id}/${name}`);
+        await drawTask();
+    }, done) }, text);
+    const finished = ['done', 'cancelled'].includes(t.status), stopped = ['failed', 'tests_failed', 'stalled', 'waiting_quota', 'pending'].includes(t.status);
+    const related = (title, list) => list.length > 0 && h('div', {}, h('h3', {}, title), h('ul', { class: 'related' }, list.map(x =>
+        h('li', {}, h('button', { class: 'text', onclick: () => showTask(x.id) }, `#${x.id} ${x.title}`), ` ${STATUS[x.status] || x.status}`))));
+    const tokens = calls.reduce((sum, c) => sum + c.prompt_tokens + c.completion_tokens, 0);
+
+    drawer.dataset.id = id;
+    drawer.replaceChildren(...[
+        h('header', { 'data-dev': developer(t.category) },
+            h('h2', { id: 'drawer-title' }, `#${t.id} ${t.title}`),
+            h('button', { class: 'quiet', 'data-focus': 'close', 'aria-label': 'Close', onclick: () => drawer.close() }, 'Close')),
+        h('p', { class: `state ${t.status}` }, STATUS[t.status] || t.status, t.assigned_tool && t.status === 'in_progress' && `, with ${t.assigned_tool === 'swarm' ? 'the team' : t.assigned_tool}`),
+        stopped && t.result_summary && h('p', { class: 'reason' }, t.result_summary.slice(0, 1200)),
+        h('div', { class: 'tools' },
+            t.status === 'pending' && t.pr_url && act('merge', 'Merge it', 'Merged.', true),
+            (stopped || t.status === 'cancelled') && act('retry', 'Let the team try again', 'Back in the queue.', !t.pr_url),
+            !finished && act('done', 'Mark as done', 'Marked as done.'),
+            !finished && act('cancel', 'Cancel task', 'Cancelled.'),
+            t.pr_url && link(t.pr_url, 'Pull request')),
+        (t.brief || t.description) && h('div', {}, h('h3', {}, 'What to do'), h('p', { class: 'long' }, t.brief || t.description)),
+        t.brief && t.description && h('details', { 'data-id': 'request', open: opened.has('request') || null }, h('summary', { 'data-focus': 'request' }, 'The complete request'), h('p', { class: 'long' }, t.description)),
+        t.acceptance_criteria && h('div', {}, h('h3', {}, 'Done when'), h('p', { class: 'long' }, t.acceptance_criteria)),
+        related('Builds on', parents), related('Needed by', children),
+        h('h3', {}, 'What happened'),
+        h('ol', { class: 'story' }, events.map(e => h('li', { class: e.kind },
+            e.detail
+                ? h('details', { 'data-id': e.id, open: opened.has(String(e.id)) || null },
+                    h('summary', { 'data-focus': `e${e.id}` }, e.message, ' ', h('time', { datetime: e.created_at }, ago(e.created_at))),
+                    e.kind === 'code' && e.detail.includes('@@') ? diffView(e.detail) : h('pre', { tabindex: 0 }, e.detail))
+                : h('p', {}, e.message, ' ', h('time', { datetime: e.created_at }, ago(e.created_at)))))),
+        calls.length > 0 && h('details', { 'data-id': 'calls', open: opened.has('calls') || null },
+            h('summary', { 'data-focus': 'calls' }, `${plural(calls.length, 'model call')}, ${tokens.toLocaleString()} tokens`),
+            h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
+                h('thead', {}, h('tr', {}, ['Role', 'Model', 'Tokens', 'Time', 'Result'].map(x => h('th', { scope: 'col' }, x)))),
+                h('tbody', {}, calls.map(c => h('tr', {}, h('td', {}, roleTitle(c.role)), h('td', {}, `${c.provider}: ${c.model}`),
+                    h('td', {}, (c.prompt_tokens + c.completion_tokens).toLocaleString()), h('td', {}, `${(c.duration_ms / 1000).toFixed(1)} s`),
+                    h('td', {}, c.ok ? c.outcome || 'answered' : (c.error || 'error').slice(0, 160)))))))),
+    ].filter(Boolean));
+    if (!drawer.open) drawer.showModal();
+    if (keep) {
+        drawer.scrollTop = scroll;
+        if (focus) drawer.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+    } else drawer.scrollTop = 0;
+}
+const roleTitle = key => roles.find(r => r.key === key)?.title || key;
+
+// ---- Team and models ----
+
+async function drawTeam() {
+    const [{ roles: team }, { providers, usage }] = await Promise.all([api('/team'), api('/models')]);
+    const usable = providers.filter(p => p.models.length);
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Who does what'),
+            h('p', {}, 'Each role prefers other models, so the free quotas are used side by side. The order changes with results, limits and how much of today\'s quota is left.')),
+        h('ul', { class: 'cards' }, team.map(r => h('li', { 'data-dev': r.key },
+            h('h3', {}, r.title), h('p', {}, r.job, '.', r.small_models && ' Uses small models.'),
+            r.next.length ? h('ol', {}, r.next.map(id => h('li', {}, shortModel(id), ' ', h('small', {}, providers.find(p => p.name === id.split('/')[0])?.label || ''))))
+                : h('p', { class: 'error' }, 'No model is free right now.')))),
+        h('div', { class: 'heading' }, h('h2', {}, 'Models'),
+            h('button', { onclick: run(async () => { await post('/models/refresh'); await draw(); }, 'Looked up the models again.') }, 'Look for new models')),
+        usable.length ? null : h('p', { class: 'empty' }, 'No models yet. ', h('a', { href: '#keys' }, 'Add a key'), ' for at least one provider.'),
+        usable.map(p => h('section', { class: 'provider' }, h('h3', {}, p.label, p.problem && h('span', { class: 'error' }, ` ${p.problem}`)),
+            h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
+                h('thead', {}, h('tr', {}, ['Model', 'Used today', 'Code accepted', 'State'].map(x => h('th', { scope: 'col' }, x)))),
+                h('tbody', {}, p.models.slice(0, 12).map(m => h('tr', {}, h('td', {}, m.name),
+                    h('td', {}, m.daily ? [h('meter', { max: m.daily, value: Math.min(m.used_today, m.daily), 'aria-label': `${m.used_today} of about ${m.daily}` }), ` ${m.used_today} of about ${m.daily}`] : 'No limit'),
+                    h('td', {}, m.tried ? `${m.passed} of ${m.tried}` : 'Not tried yet'),
+                    h('td', {}, m.rests_for ? `Rests ${m.rests_for > 90 ? plural(Math.ceil(m.rests_for / 60), 'minute') : m.rests_for + ' s'}: ${m.reason}` : 'Free')))))))),
+        usage.length > 0 && [h('div', { class: 'heading' }, h('h2', {}, 'Used in the last 7 days')),
+            h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
+                h('thead', {}, h('tr', {}, ['Role', 'Model', 'Calls', 'Errors', 'Tokens', 'Average time'].map(x => h('th', { scope: 'col' }, x)))),
+                h('tbody', {}, usage.map(u => h('tr', {}, h('td', {}, roleTitle(u.role)), h('td', {}, `${u.provider}: ${u.model}`), h('td', {}, u.calls), h('td', {}, u.errors),
+                    h('td', {}, Number(u.tokens || 0).toLocaleString()), h('td', {}, u.ms ? `${(u.ms / 1000).toFixed(1)} s` : ''))))))],
+    ];
+}
+
+// ---- Keys ----
+
+async function drawKeys() {
+    const [{ providers }, keys] = await Promise.all([api('/models'), api('/credentials')]);
+    const names = new Set(providers.map(p => p.name)), isGitHub = k => /github/i.test(k.tool_name);
+    const github = keys.filter(isGitHub), other = keys.filter(k => !names.has(k.tool_name) && !isGitHub(k));
+    const remove = k => h('button', { onclick: run(async () => {
+        if (!confirm(`Delete the key "${k.account_label}"?`)) return;
+        await api(`/credentials/${k.id}`, { method: 'DELETE' });
+        await draw();
+    }) }, 'Delete');
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Access to GitHub'),
+            h('p', {}, 'The team needs a token to push branches and open pull requests. Create a fine-grained token for one repository, with read and write access to contents and pull requests.')),
+        h('ul', { class: 'cards' }, h('li', {}, h('h3', {}, 'GitHub token'),
+            github.length ? github.map(k => h('p', { class: 'key' }, k.account_label, remove(k))) : h('p', {}, 'No token yet'),
+            h('div', { class: 'tools' }, h('button', { onclick: () => keyForm({ name: 'GitHub PAT', label: 'GitHub' }, github) }, github.length ? 'Replace token' : 'Add token'),
+                link('https://github.com/settings/personal-access-tokens/new', 'Create a token')))),
+        h('div', { class: 'heading' }, h('h2', {}, 'Keys for the models'),
+            h('p', {}, 'Every provider here has free models. The more keys the team has, the longer the free quota lasts. Keys are stored encrypted and never shown again.')),
+        h('p', { class: 'warning' }, 'Some free plans may use what you send to train their models. Read the terms of a provider before you use it on private code.'),
+        h('ul', { class: 'cards' }, providers.filter(p => p.name !== 'ollama' || p.models.length).map(p => {
+            const mine = keys.filter(k => k.tool_name === p.name);
+            return h('li', {}, h('h3', {}, p.label),
+                h('p', { class: p.problem ? 'error' : '' }, p.problem || (p.models.length ? `${plural(p.models.length, 'model')} ready` : p.has_key ? 'No models found' : 'No key yet')),
+                mine.map(k => h('p', { class: 'key' }, k.account_label, remove(k))),
+                p.has_key && !mine.length && p.name !== 'ollama' && h('p', {}, 'The key comes from the server settings.'),
+                p.name !== 'ollama' && h('div', { class: 'tools' }, h('button', { onclick: () => keyForm(p, mine) }, p.has_key ? 'Replace key' : 'Add key'), link(p.signup, 'Get a free key')));
+        })),
+        h('div', { class: 'heading' }, h('h2', {}, 'Accounts of your coding tools'), h('button', { onclick: () => keyForm(null, []) }, 'Add account')),
+        other.length ? h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
+            h('thead', {}, h('tr', {}, ['Tool', 'Account', 'State', ''].map(x => h('th', { scope: 'col' }, x)))),
+            h('tbody', {}, other.map(k => h('tr', {}, h('td', {}, k.tool_name), h('td', {}, k.account_label), h('td', {}, k.status), h('td', {}, remove(k)))))))
+            : h('p', {}, 'None. You need these only if tools such as Cursor share accounts through the orchestrator.'),
+    ];
+}
+
+// ---- Connect ----
+
+function drawConnect() {
+    const server = { url: `${location.origin}/mcp`, headers: { Authorization: 'Bearer YOUR_MCP_AUTH_TOKEN' } };
+    const tools = [
+        ['Cursor', 'Add this to .cursor/mcp.json in your project, or to ~/.cursor/mcp.json for all projects.', { mcpServers: { orchestrator: server } }],
+        ['Claude Code', 'Run this in a terminal.', `claude mcp add --transport http orchestrator ${server.url} --header "Authorization: Bearer YOUR_MCP_AUTH_TOKEN"`],
+        ['Antigravity', 'Add this to mcp_config.json.', { mcpServers: { orchestrator: { serverUrl: server.url, headers: server.headers } } }],
+        ['Kiro', 'Add this to .kiro/settings/mcp.json.', { mcpServers: { orchestrator: server } }],
+    ];
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Connect a coding tool'),
+            h('p', {}, 'Tools that speak MCP can take tasks from the same board, report results and read the shared project notes. Put your own token in place of YOUR_MCP_AUTH_TOKEN.')),
+        tools.map(([name, how, config]) => {
+            const text = typeof config === 'string' ? config : JSON.stringify(config, null, 2);
+            return h('section', { class: 'connect' }, h('h3', {}, name), h('p', {}, how), h('pre', { tabindex: 0 }, text),
+                h('button', { onclick: run(() => navigator.clipboard.writeText(text), 'Copied.') }, 'Copy'));
+        }),
+        h('p', {}, 'Then ask the tool: “Get my next task from the orchestrator and work on it.”'),
+    ];
+}
+
+// ---- Forms ----
+
+function field(name, label, props = {}, help) {
+    const { tag = 'input', options, ...rest } = props;
+    return h('div', { class: 'field' }, h('label', { for: `f-${name}` }, label),
+        h(tag, { id: `f-${name}`, name, ...rest }, options?.map(([value, text]) => h('option', { value }, text))), help && h('small', {}, help));
+}
+
+function form(title, fields, button, submit) {
+    const box = $('form'), error = h('p', { class: 'error', role: 'alert' }), send = h('button', { class: 'primary' }, button);
+    box.replaceChildren(h('form', { onsubmit: async e => {
+        e.preventDefault();
+        send.disabled = true;
+        error.textContent = '';
+        try {
+            await submit(Object.fromEntries([...new FormData(e.target)].map(([k, v]) => [k, v.trim()])));
+            box.close();
+        } catch (problem) {
+            error.textContent = problem.message;
+        } finally {
+            send.disabled = false;
+        }
+    } }, h('h2', { id: 'form-title' }, title), fields, error,
+    h('div', { class: 'tools' }, send, h('button', { type: 'button', onclick: () => box.close() }, 'Close'))));
+    box.showModal();
+}
+
+const lastTask = () => visible().at(-1) || {};
+const repoField = required => field('repo_url', 'GitHub repository', { type: 'url', required, value: lastTask().repo_url || '', placeholder: 'https://github.com/you/project' },
+    required ? null : 'Without a repository the team leaves the task to your coding tools.');
+const projectField = () => field('project_id', 'Project', { required: true, value: project || lastTask().project_id || '', placeholder: 'shop' });
+
+function planForm() {
+    form('Plan a feature', [projectField(), repoField(true),
+        field('feature_description', 'What should be built?', { tag: 'textarea', rows: 6, required: true }, 'Say what a user can do afterwards, and what must not change.')],
+    'Plan it', async data => {
+        const { job_id: job } = await post('/plan_feature', data);
+        for (;;) {
+            await new Promise(r => setTimeout(r, 1500));
+            const state = await api(`/plan_feature/${job}`);
+            if (state.status === 'failed') throw new Error(state.error || 'The plan failed.');
+            if (state.status === 'completed') {
+                toast(`${plural(state.tasks, 'task')} planned.${board.swarm_enabled ? '' : ' Start the team when you are ready.'}`);
+                return;
+            }
         }
     });
 }
 
-// Periodic refresh for tasks (every 10s)
-setInterval(() => {
-    if (authToken && !dashboard.classList.contains('hidden')) {
-        loadTasks().catch(e => console.warn('Refresh failed:', e));
+function taskForm() {
+    form('Add one task', [projectField(), repoField(false),
+        field('title', 'Title', { required: true, maxlength: 200 }),
+        field('category', 'For', { tag: 'select', options: ['frontend', 'backend', 'database', 'cloud', 'docs', 'testing', 'general'].map(c => [c, roleTitle(developer(c))]) }),
+        field('complexity_score', 'Difficulty', { tag: 'select', options: [[1, 'Very easy, for a junior'], [2, 'Easy, for a junior'], [3, 'Medium, for a senior'], [4, 'Hard, for a senior'], [5, 'Very hard, for a senior']] }),
+        field('description', 'What to do', { tag: 'textarea', rows: 4 }),
+        field('acceptance_criteria', 'Done when', { tag: 'textarea', rows: 2 }),
+        field('depends_on', 'Builds on tasks', { placeholder: '3, 4', pattern: '[#0-9, ]*' }, 'Numbers of the tasks that have to be finished first.')],
+    'Add task', async data => {
+        await post('/tasks', { ...data, repo_url: data.repo_url || null, complexity_score: Number(data.complexity_score), depends_on: (data.depends_on.match(/\d+/g) || []).map(Number) });
+        toast('Task added.');
+    });
+}
+
+function keyForm(provider, old) {
+    form(provider ? `Key for ${provider.label}` : 'Add account', [
+        !provider && field('tool_name', 'Tool', { required: true, placeholder: 'cursor' }),
+        field('account_label', 'Name for this key', { required: true, value: provider ? 'main' : '' }),
+        field('api_key', 'Key', { type: 'password', required: true, autocomplete: 'off' })],
+    'Save key', async data => {
+        await post('/credentials', { tool_name: provider?.name, ...data });
+        for (const k of old.filter(k => k.account_label !== data.account_label)) await api(`/credentials/${k.id}`, { method: 'DELETE' });
+        toast('Key saved.');
+        await draw();
+    });
+}
+
+// ---- Pages ----
+
+const PAGES = { board: drawBoard, team: drawTeam, keys: drawKeys, connect: drawConnect };
+let drawing = 0;
+
+async function draw() {
+    const mine = ++drawing, name = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'board';
+    for (const a of document.querySelectorAll('nav a')) {
+        if (a.hash === '#' + name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     }
-}, 10000);
+    $('swarm').setAttribute('aria-checked', String(board.swarm_enabled));
+    $('swarm').textContent = board.swarm_enabled ? 'Team is on' : 'Team is off';
+    try {
+        const content = await PAGES[name]();
+        if (mine !== drawing) return;
+        const page = $('page'), before = document.activeElement, index = page.contains(before) ? [...page.querySelectorAll('button, select, input')].indexOf(before) : -1;
+        const left = page.querySelector('.map')?.scrollLeft;
+        page.replaceChildren(...[content].flat(3).filter(Boolean));
+        if (index >= 0) page.querySelectorAll('button, select, input')[index]?.focus({ preventScroll: true });
+        if (left && page.querySelector('.map')) page.querySelector('.map').scrollLeft = left;
+    } catch (e) {
+        toast(e.message, true);
+    }
+}
 
-// --- Setup Guide Interactivity ---
-const toolCards = document.querySelectorAll('.tool-card');
-const setupPanels = document.querySelectorAll('.setup-panel');
-const copyBtns = document.querySelectorAll('.copy-btn');
-
-toolCards.forEach(card => {
-    card.addEventListener('click', () => {
-        // Remove active class from all cards and panels
-        toolCards.forEach(c => c.classList.remove('active'));
-        setupPanels.forEach(p => p.classList.add('hidden'));
-        
-        // Add active class to clicked card and show its panel
-        card.classList.add('active');
-        const targetPanel = document.getElementById(card.dataset.target);
-        if (targetPanel) {
-            targetPanel.classList.remove('hidden');
+// Waits for the server to say that something changed. No timer asks every few seconds.
+async function listen() {
+    const mine = ++listening;
+    while (mine === listening) {
+        try {
+            await api(`/changes?since=${board.version}`);
+            const next = await api('/board');
+            if (mine !== listening) return;
+            const changed = next.version !== board.version || !$('offline').hidden;
+            board = next;
+            $('offline').hidden = true;
+            if (changed) {
+                if (['', '#board'].includes(location.hash)) await draw();
+                if ($('drawer').open) await drawTask();
+            }
+        } catch (e) {
+            if (mine !== listening) return;
+            $('offline').hidden = false;
+            await new Promise(r => setTimeout(r, 3000));
         }
-    });
-});
+    }
+}
 
-copyBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-        const targetId = btn.dataset.copy;
-        const codeElement = document.getElementById(targetId);
-        if (codeElement) {
-            navigator.clipboard.writeText(codeElement.textContent).then(() => {
-                const originalText = btn.textContent;
-                btn.textContent = 'Copied!';
-                btn.style.background = 'rgba(16, 185, 129, 0.2)';
-                btn.style.color = 'var(--success)';
-                btn.style.borderColor = 'var(--success)';
-                
-                setTimeout(() => {
-                    btn.textContent = originalText;
-                    btn.style.background = '';
-                    btn.style.color = '';
-                    btn.style.borderColor = '';
-                }, 2000);
-            });
-        }
-    });
-});
+async function start() {
+    board = await api('/board');
+    roles = (await api('/team')).roles;
+    $('login').hidden = true;
+    $('app').hidden = false;
+    await draw();
+    listen();
+}
 
-// Run init on load
-init();
+function signOut() {
+    listening++;
+    token = null;
+    localStorage.removeItem('mcp_auth_token');
+    $('drawer').close();
+    $('form').close();
+    $('app').hidden = true;
+    $('login').hidden = false;
+    $('token').focus();
+}
+
+$('login-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    token = $('token').value.trim();
+    $('login-error').textContent = '';
+    try {
+        await start();
+        localStorage.setItem('mcp_auth_token', token);
+        $('token').value = '';
+    } catch (error) {
+        $('login-error').textContent = error.message === 'The token is not valid any more.' ? 'This token is not correct.' : error.message;
+    }
+});
+$('sign-out').addEventListener('click', signOut);
+$('swarm').addEventListener('click', run(async () => {
+    const on = !board.swarm_enabled;
+    await post('/swarm/toggle', { enabled: on });
+    board = await api('/board');
+    toast(on ? 'The team starts working.' : 'The team stops. Open tasks go back to the queue.');
+    await draw();
+}));
+$('drawer').addEventListener('close', () => { if (String(openTask) === $('drawer').dataset.id && !$('drawer').open) openTask = null; });
+$('drawer').addEventListener('click', e => { if (e.target === $('drawer')) $('drawer').close(); });
+window.addEventListener('hashchange', () => { draw(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+
+if (token) start().catch(e => { if (token) { $('login').hidden = false; $('login-error').textContent = e.message; } });
+else $('login').hidden = false;

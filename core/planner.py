@@ -1,11 +1,14 @@
 """Turns a plan from the PM LLM into tasks in the queue. Used by the dashboard and by the MCP tool."""
-import asyncio
+import shutil
+import tempfile
 from typing import List, Optional
 
 from core import context_manager, pm_llm
+from core.git_agent import GitAgent
 from core.models import Task
+from core.repo_map import RepoMap
 from core.task_manager import add_task
-from db.connection import get_connection
+from db.connection import transaction
 
 
 def _text(value) -> str:
@@ -22,12 +25,18 @@ def _complexity(value) -> int:
         return 1
 
 
+def _parents(task: dict, titles: set) -> set:
+    """The titles this task waits for. Models return a list, one title or nothing, and sometimes invent titles."""
+    value = task.get("depends_on") or []
+    return {t for t in ([value] if isinstance(value, str) else value) if isinstance(t, str) and t in titles and t != task.get("title")}
+
+
 def order_by_dependency(plan: List[dict]) -> List[dict]:
-    """Put each task after the one it depends on. Raises ValueError for a cycle."""
+    """Put each task after the ones it depends on. Raises ValueError for a cycle."""
     titles = {t.get("title") for t in plan}
     ordered, done, left = [], set(), list(plan)
     while left:
-        ready = [t for t in left if t.get("depends_on") not in titles or t.get("depends_on") in done]
+        ready = [t for t in left if _parents(t, titles) <= done]
         if not ready:
             raise ValueError("The plan has tasks that wait for each other.")
         ordered += ready
@@ -36,27 +45,41 @@ def order_by_dependency(plan: List[dict]) -> List[dict]:
     return ordered
 
 
+async def _outline(repo_url: Optional[str], query: str) -> str:
+    """What is in the repository, so the plan fits it. Planning also works without."""
+    if not repo_url:
+        return ""
+    folder = tempfile.mkdtemp(prefix="orchestrator_plan_")
+    try:
+        await GitAgent(repo_url, folder).clone_repo()
+        return RepoMap(folder).overview(10_000, query)
+    except (RuntimeError, ValueError, OSError) as e:
+        print(f"Planner: could not read the repository: {e}")
+        return ""
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 async def plan_feature(project_id: str, description: str, repo_url: Optional[str] = None) -> List[Task]:
     ctx = await context_manager.get_context(project_id)
-    plan = await asyncio.to_thread(
-        pm_llm.decompose_feature, project_id, description, ctx.model_dump_json() if ctx else ""
-    )
+    plan = await pm_llm.decompose_feature(project_id, description, ctx.model_dump_json() if ctx else "", await _outline(repo_url, description))
     if not plan:
         raise ValueError("The PM model did not return a usable plan.")
 
     created: dict[str, Task] = {}
-    async with get_connection() as conn, conn.transaction():
+    titles = {t.get("title") for t in plan}
+    async with transaction() as conn:
         for t in order_by_dependency(plan):
             title = _text(t.get("title")) or "Untitled task"
-            parent = created.get(t.get("depends_on"))
             created[title] = await add_task(
                 project_id=project_id,
                 title=title,
-                category=_text(t.get("category")) or "boilerplate",
+                category=_text(t.get("category")) or "general",
                 brief=_text(t.get("brief")),
+                description=description[:4000],   # the original request, in case the plan left out a detail
                 acceptance_criteria=_text(t.get("acceptance_criteria")),
                 complexity_score=_complexity(t.get("complexity_score")),
-                depends_on=parent.id if parent else None,
+                depends_on=sorted(created[p].id for p in _parents(t, titles)),
                 repo_url=repo_url,
                 conn=conn,
             )

@@ -1,30 +1,52 @@
 # Multi-Agent Orchestrator MCP
 
-A self-hosted [MCP](https://modelcontextprotocol.io/) server that acts as a shared coordination layer for multiple AI coding tools working on the same project. It manages a task queue in PostgreSQL, routes each task to the right tool based on capability, falls back to another LLM provider when one runs out of quota, and has an optional Swarm that writes code, opens pull requests, runs the tests and merges what passes.
+A software team made of free language models. You describe a feature, a project head splits it into tasks, and developers, testers, reviewers and bug fixers work on them. Each step goes to the model that fits it, so the free quotas of many providers are used side by side. Code is merged only when the tests pass and a model from another family has approved it.
 
-Built to be deployed free on [Render.com](https://render.com) + [Neon Serverless Postgres](https://neon.tech).
+It is also an [MCP](https://modelcontextprotocol.io/) server. Cursor, Claude Code, Antigravity, Kiro and other tools can take tasks from the same board and share the project notes.
+
+It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) database. How it works inside, and why: **[docs/DESIGN.md](docs/DESIGN.md)**.
 
 ---
 
 ## How It Works
 
-### For AI Coding Tools (MCP Clients)
-Any MCP-compatible tool (Cursor, Claude Desktop, Antigravity, Codex, etc.) connects to `/mcp` over Streamable HTTP and calls tools like `get_next_task`, `report_task_progress`, and `plan_feature`. The orchestrator handles assignment, dependency blocking, quota tracking, and context sharing so multiple tools can work on the same project without stepping on each other.
+1. **Plan.** The project head reads an outline of the repository and splits the feature into at most 10 tasks with an order, a difficulty and a specialist.
+2. **Write.** A scout picks the files. A frontend, backend, database or cloud developer writes the change and its tests. Easy tasks go to small models, hard ones to strong models.
+3. **Test.** The tests of the repository run on the change.
+4. **Review.** A model from another family compares the change with the task. Changes to logins, keys, payments or queries get a security review as well.
+5. **Repair.** When tests fail, a bug analyst looks for the cause. A bug fixer repairs what failed the tests or the review, up to 4 attempts with different models.
+6. **Merge.** If the main branch moved in the meantime, the tests run again. Then the pull request is merged, or it waits for you.
 
-### For the Autonomous Swarm
-When the Swarm is enabled via the dashboard, it picks up `ready` tasks automatically:
-1. **Worker**: an LLM writes the code and its tests.
-2. **Sentinel**: a *different* LLM provider reviews the code. If it rejects it, the Worker gets one more try.
-3. **GitAgent**: commits to a feature branch, pushes it and opens a pull request.
-4. **QA**: runs the test suite on that commit. If it fails, the Worker gets the output for its one retry.
-5. **Merge**: only if the review approved *and* the tests passed. When no second provider was available to review, the pull request stays open and the task moves to `pending` for you to decide.
+To give the team access to a repository, add an account with the tool name `GitHub PAT` on the Keys page. Use a fine-grained GitHub token limited to a repository you can afford to experiment on.
 
-To give it access, add a credential with the tool name `GitHub PAT` on the credentials page. Use a repository you can afford to experiment on, and a fine-grained GitHub token limited to that repository.
+### Free models
 
-### Limits of the Swarm
-- QA runs LLM-written code on the server. It runs in a copy without `.git`, without the server's environment variables and with a time limit, but **this is not a sandbox**: it runs as the same user, with network access. Run the server in a container if that matters to you.
+| Provider | Key | Good to know |
+|---|---|---|
+| Groq | `GROQ_API_KEY` or `FALLBACK_PM_KEY` | Very fast. At most 8,000 tokens per request and minute |
+| Google Gemini | `GEMINI_API_KEY` | Long prompts |
+| OpenRouter | `OPENROUTER_API_KEY` | Many model families with one key, 50 free requests a day |
+| Mistral | `MISTRAL_API_KEY` | The free plan may train on requests |
+| NVIDIA | `NVIDIA_API_KEY` | For development, not for production |
+| SambaNova | `SAMBANOVA_API_KEY` | 20 requests a day per model |
+| Ollama | `PRIMARY_PM_URL` | On your own computer, no limits and nothing leaves it |
+
+One key is enough to start. Reviews need two model families, so two providers are better. Limits change often, and the server adjusts to what the providers answer.
+
+### Try it without GitHub
+
+```bash
+TEST_DATABASE_URL=postgresql://... python scripts/try_team.py
+```
+
+This lets the whole team work on a small practice repository on your computer. With `LLM_PROVIDERS=ollama` it uses only local models.
+
+### Limits
+
+- Free models do not match the best paid ones on hard tasks. Small, well described tasks work best.
+- The team's code runs on the server during tests. It runs in a copy without `.git`, without the server's environment variables and with a time limit, but **this is not a sandbox**: it runs as the same user, with network access. Run the server in a container if that matters to you.
+- Some free plans may use what you send for training. Read the terms before you use them on private code.
 - TypeScript test files need an `npm test` script. Without one, the task fails instead of passing untested.
-- One task runs at a time, and swarm state such as "enabled" is kept in memory, so a restart switches it off.
 
 ---
 
@@ -32,17 +54,17 @@ To give it access, add a credential with the tool name `GitHub PAT` on the crede
 
 | Feature | Details |
 |---|---|
-| **Task Queue** | PostgreSQL-backed task board with statuses: `pending` (waits for your review), `ready`, `in_progress`, `blocked`, `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota` |
-| **Dependency Blocking** | Tasks can declare `depends_on` a parent task ID; they stay `blocked` until the parent reaches `done` |
-| **Capability-Aware Routing** | `get_next_task` accepts the caller's model list and matches `complexity_score` to model tier (frontier → 5, sonnet → 4, flash/haiku → 2, basic → 1) |
-| **Quota & Credential Management** | Tracks quota exhaustion per `(tool, model)` pair with auto-recovery at `reset_at`. API keys stored Fernet-encrypted in `api_credentials` |
-| **Shared Project Context** | Each project has a shared `architecture`, `progress_log`, and `handoff_notes` record — readable and writable by any connected tool |
-| **AI Project Manager** | `plan_feature` decomposes a free-text feature description into ≤10 dependency-ordered tasks using an LLM |
-| **Escalation** | `escalate_to_pm` lets a blocked agent call the PM LLM for a concrete "strategy pivot" before interrupting the human |
-| **Live Dashboard** | Read-only web UI at `/dashboard` showing task board by project + status, quota state, and recent activity. Auto-refreshes every 5 seconds. HTTP Basic Auth protected |
-| **Sentinel Watchdog** | Background monitor: detects stalled tasks (default: >25 min in `in_progress`), runs cross-model code reviews, and detects systemic failure patterns (≥3 `failed`/`tests_failed` in 24h) |
-| **Alert Channels** | Discord webhook and/or Telegram bot; always logs to stdout |
-| **Cascading Failure Containment** | Before executing a task whose dependency was merged, QA checks that the default branch still passes its tests, and blocks the task if not |
+| **Control room** | The board, who is working on what with which model, the order of the tasks, and for each task its history, diffs, test output, reviews and token use. At `/` |
+| **Task queue** | Statuses: `ready`, `in_progress`, `blocked`, `pending` (waits for you), `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota`, `cancelled` |
+| **Dependencies** | A task can depend on several others and stays `blocked` until all of them are done |
+| **Model router** | Finds the free models of every provider, learns from results, saves daily quotas and moves on when a model fails |
+| **Recovery** | Tasks survive a restart or crash of the server and go back to the queue |
+| **Matching for coding tools** | `get_next_task` compares the caller's models with the difficulty of a task |
+| **Accounts and keys** | Stored encrypted (Fernet). Used-up quotas are remembered until they reset |
+| **Shared project notes** | Architecture, progress log and handoff notes that every connected tool can read and write |
+| **Watchdog** | Finds stalled tasks and looks for a common cause when a project fails three times in a day |
+| **Alerts** | Discord webhook, Telegram bot and the server log |
+| **Status page** | Read-only, behind a password, at `/dashboard` |
 
 ---
 
@@ -52,28 +74,11 @@ To give it access, add a credential with the tool name `GitHub PAT` on the crede
 |---|---|
 | Server | FastAPI + FastMCP (Streamable HTTP) |
 | Database | PostgreSQL via `asyncpg` (async connection pool) |
-| LLM Calls | LiteLLM (unified interface over Ollama, Groq, Gemini, OpenRouter) |
+| LLM Calls | LiteLLM |
+| Frontend | HTML, CSS and JavaScript without a framework |
 | Auth | Bearer token for MCP clients; HTTP Basic Auth for dashboard |
 | Encryption | Fernet symmetric encryption for stored API keys |
 | Deployment | Render.com (web service) + Neon Serverless Postgres |
-
----
-
-## LLM Fallback Chain
-
-The orchestrator never hard-depends on a single LLM. It tries providers in priority order and falls through on failure:
-
-```
-1. Local Ollama  (PRIMARY_PM_URL — local dev only, never used on Render)
-       ↓ (unreachable or unset)
-2. Groq          (FALLBACK_PM_KEY — free tier, e.g. gpt-oss-20b)
-       ↓ (fails or quota)
-3. Google Gemini (GEMINI_API_KEY — free tier via AI Studio)
-       ↓ (fails or quota)
-4. OpenRouter    (OPENROUTER_API_KEY — free tier, e.g. qwen3-coder:free)
-```
-
-The review excludes the provider that wrote the code, so it needs at least two configured providers.
 
 ---
 
@@ -83,7 +88,9 @@ The review excludes the provider that wrote the code, so it needs at least two c
 |---|---|
 | `get_next_task` | Fetch the oldest `ready` task matching the caller's tool name and model capability |
 | `report_task_progress` | Mark a task done, failed, or quota-exhausted. Success auto-unblocks dependents |
-| `create_task` | Add a task to the queue with optional dependency, repo URL, and branch |
+| `get_task_details` | One task in full, with its history and the results of the tasks before it |
+| `report_status` | Say what you are doing on a task, so it does not count as stalled |
+| `create_task` | Add a task, with dependencies, repository, acceptance criteria and difficulty |
 | `list_tasks` | List tasks filtered by project and/or status |
 | `get_project_context` | Read the shared project architecture, progress log, and handoff notes |
 | `update_project_context` | Write to specific context fields (only provided fields are updated) |
@@ -95,7 +102,7 @@ The review excludes the provider that wrote the code, so it needs at least two c
 
 ## Local Development Setup
 
-**Prerequisites:** Python 3.11+, Docker
+**Prerequisites:** Python 3.12+, Docker
 
 ```bash
 # 1. Clone and create virtual environment
@@ -120,8 +127,7 @@ python scripts/verify_schema.py
 uvicorn app:app --reload
 ```
 
-The MCP endpoint is at `http://localhost:8000/mcp`.  
-The dashboard is at `http://localhost:8000/dashboard`.
+The control room is at `http://localhost:8000`, the MCP endpoint at `http://localhost:8000/mcp`.
 
 ---
 
@@ -171,66 +177,40 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 | `MCP_AUTH_TOKEN` | Yes | Bearer token for MCP client auth — generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `DASHBOARD_USERNAME` | Yes | HTTP Basic Auth username for `/dashboard` |
 | `DASHBOARD_PASSWORD` | Yes | HTTP Basic Auth password for `/dashboard`. There is no default: without it the dashboard stays closed |
-| `FALLBACK_PM_KEY` | Yes | Free Groq API key ([console.groq.com](https://console.groq.com)) |
-| `GEMINI_API_KEY` | Optional | Free Google AI Studio key |
-| `OPENROUTER_API_KEY` | Optional | Free OpenRouter key |
+| Keys for models | At least one | See [Free models](#free-models). You can also add them later on the Keys page |
+| `SWARM_WORKERS` | Optional | Tasks worked on at the same time, default 2. Each one works on another repository |
 | `DISCORD_WEBHOOK_URL` | Optional | Discord webhook for Sentinel alerts |
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram bot token for Sentinel alerts |
 | `TELEGRAM_CHAT_ID` | Optional | Telegram chat ID for Sentinel alerts |
 
-> Do **not** set `PRIMARY_PM_URL` on Render. It is for local Ollama only.
-
----
-
-## Sentinel Watchdog
-
-The Sentinel runs as a background loop alongside the server. It polls every `SENTINEL_POLL_INTERVAL_MINUTES` (default: 5) minutes and does these things:
-
-1. **Stall Detection** — Tasks stuck in `in_progress` beyond `SENTINEL_STALL_THRESHOLD_MINUTES` (default: 25) are marked `stalled` and an alert is fired.
-2. **Cross-Model Code Review** — After the Worker generates code, the Sentinel uses a *different* LLM provider (excluded from the Worker's) to review for hallucinated imports, truncated code, placeholder logic, or fake tests. Rejected code triggers one automatic retry before the task is marked `tests_failed`.
-3. **Systemic Failure Detection** — If a project accumulates ≥ 3 `failed`/`tests_failed` tasks within 24 hours, the Sentinel synthesizes a root-cause summary and fires a critical alert.
-
-Dashboard indicators:
-- **Stalled** column — tasks stuck beyond the stall threshold
-- **Worker badge** — which LLM provider generated the code
-- **Retry badge** — number of Sentinel-triggered retries (shown only when > 0)
+> Do not set `PRIMARY_PM_URL` on Render. It is for Ollama on your own computer.
 
 ---
 
 ## Project Structure
 
 ```
-orchestrator/
-├── app.py                  # FastAPI app, middleware, lifespan hooks
-├── mcp_server/
-│   ├── server.py           # FastMCP instance
-│   ├── tools.py            # MCP tool definitions (9 tools)
-│   └── auth.py             # Bearer token verification
-├── core/
-│   ├── task_manager.py     # Task CRUD, dependency unblocking, swarm loop
-│   ├── planner.py          # Turns a feature plan into ordered tasks
-│   ├── pm_llm.py           # LLM fallback chain (Ollama → Groq → Gemini → OpenRouter)
-│   ├── swarm.py            # Worker / DevOps / QA agent execution loop
-│   ├── sentinel.py         # Watchdog: stall detection, code review, failure analysis
-│   ├── git_agent.py        # GitAgent: clone, branch, commit, push, open PR, auto-merge
-│   ├── qa_runner.py        # Test execution and cascading failure containment
-│   ├── quota_tracker.py    # Quota exhaustion tracking and auto-recovery
-│   ├── credential_manager.py # Encrypted API key rotation
-│   ├── context_manager.py  # Shared project context (architecture, logs, handoff notes)
-│   ├── encryption.py       # Fernet encrypt/decrypt helpers
-│   └── models.py           # Pydantic models for Task, QuotaStatus, etc.
-├── api/
-│   ├── routes.py           # REST API (credentials, tasks, plan_feature, swarm toggle)
-│   └── dashboard.py        # Dashboard data endpoints
-├── db/
-│   ├── connection.py       # asyncpg connection pool
-│   ├── schema.sql          # Full database schema
-│   └── migrations/         # Incremental schema migrations
-├── static/                 # Dashboard frontend (HTML/JS/CSS)
-├── templates/              # Jinja2 templates
-├── tests/                  # pytest test suite
-├── scripts/
-│   └── verify_schema.py    # Dev utility: verify DB schema matches expected
-├── docker-compose.yml      # Local PostgreSQL for development
-└── pyproject.toml
+app.py                      Startup, authentication for /mcp
+core/team.py                The roles, their instructions and preferred models
+core/router.py              Finds free models and decides who gets a call
+core/pm_llm.py              Calls to models, and the project head
+core/planner.py             Turns a plan into tasks
+core/task_manager.py        The queue: claims, dependencies, retries
+core/workers.py             Background work: the swarm, the watchdog, open pull requests
+core/swarm.py               One task from claim to merge
+core/repo_map.py            Outline of a repository, picks the files that matter
+core/edits.py               Reads and applies the changes a model proposes
+core/qa_runner.py           Runs the tests
+core/git_agent.py           Git and the GitHub API
+core/sentinel.py            Reviews, stalled tasks, common causes, alerts
+core/events.py              History of a task, signal for live updates
+core/quota_tracker.py       Used-up quotas of coding tools
+core/credential_manager.py  Encrypted keys
+core/context_manager.py     Shared project notes
+api/                        REST API and the read-only status page
+mcp_server/                 MCP tools and token check
+db/                         Schema and migrations, applied at startup
+static/                     Control room
+scripts/try_team.py         The whole team on a practice repository
+tests/                      Real git, real tests and a real database. Only the models and the GitHub API are played
 ```

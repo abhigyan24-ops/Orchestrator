@@ -1,0 +1,163 @@
+import types
+
+import litellm
+import pytest
+
+from core import pm_llm, router as router_module
+from core.router import Model, Router, family, parse_model_list, strength
+
+STRONG, SMALL, OTHER = Model("nvidia", "z-ai/glm-5", 100_000), Model("groq", "openai/gpt-oss-20b", 100_000), Model("gemini", "gemini-3.8-flash", 100_000)
+
+
+def make(*models, monkeypatch=None, **caps):
+    r = Router()
+    for name in {m.provider for m in models}:
+        r.providers[name] = router_module.Provider(
+            name, name, (), (), "", request_limit=caps.get(name, 0), key="k", base_url="http://x", models=[m for m in models if m.provider == name])
+    r._loaded_at = float("inf")
+    if monkeypatch:
+        monkeypatch.setattr(pm_llm, "router", r)
+    return r
+
+
+def test_strong_models_write_and_small_ones_help():
+    r = make(STRONG, SMALL, OTHER)
+    assert r.candidates()[0] == STRONG
+    assert r.candidates(light=True)[0] == SMALL
+
+
+def test_a_reviewer_comes_from_another_family():
+    twin = Model("sambanova", "GLM-5.3")
+    assert [m for m in make(STRONG, twin, OTHER).candidates(avoid_family="glm")] == [OTHER]
+    assert family("nvidia/nemotron-3-ultra") == "nemotron" and family("qwen2.5-coder:7b") == "qwen"
+
+
+def test_a_long_prompt_skips_models_that_cannot_take_it():
+    r = make(STRONG, SMALL, groq=8000)
+    assert r.candidates(tokens=20_000) == [STRONG]
+    assert SMALL in r.candidates(tokens=5000)
+
+
+def test_results_change_the_order():
+    r = make(STRONG, OTHER)
+    r._record = {STRONG.id: (0, 10), OTHER.id: (9, 10)}
+    assert r.candidates()[0] == OTHER
+
+
+def test_a_model_that_failed_at_this_task_goes_last():
+    assert make(STRONG, OTHER, SMALL).candidates(last=(STRONG.id,))[-1] == STRONG
+
+
+def test_small_sizes_are_not_taken_for_strong_models():
+    assert strength("qwen2.5-coder:7b") < strength("qwen3.8-27b") < strength("glm-5.3")
+
+
+def test_only_free_text_models_are_used():
+    data = {"data": [
+        {"id": "a/glm-5:free", "context_length": 9}, {"id": "a/glm-5", "context_length": 9}, {"id": "~a/latest:free"},
+    ]}
+    assert parse_model_list("openrouter", data) == [Model("openrouter", "a/glm-5:free", 9)]
+    gemini = {"models": [
+        {"name": "models/gemini-3-flash", "inputTokenLimit": 5, "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/embedding-1", "supportedGenerationMethods": ["embedContent"]},
+    ]}
+    assert parse_model_list("gemini", gemini) == [Model("gemini", "gemini-3-flash", 5)]
+    assert router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-embed-8b") and not router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-lightning-30b-a3b")
+
+
+def answer(text):
+    return types.SimpleNamespace(
+        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=text))],
+        usage=types.SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+
+
+class Error(Exception):
+    def __init__(self, status, text=""):
+        super().__init__(text)
+        self.status_code = status
+
+
+@pytest.mark.asyncio
+async def test_a_failing_model_rests_and_the_next_one_answers(db_conn, monkeypatch):
+    r, asked = make(STRONG, OTHER, monkeypatch=monkeypatch), []
+
+    def completion(model, **options):
+        asked.append(model)
+        if "glm" in model:
+            raise Error(429, "Please try again in 2m30.5s")
+        return answer("hello")
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    messages = [{"role": "user", "content": "hi"}]
+    assert (await pm_llm.call_llm(messages, "head")).text == "hello"
+    assert (await pm_llm.call_llm(messages, "head")).model == OTHER
+    assert asked == ["openai/z-ai/glm-5", "openai/gemini-3.8-flash", "openai/gemini-3.8-flash"]
+    assert 140 < r.next_free_in() < 151
+    rows = await db_conn.fetch("SELECT provider, ok, prompt_tokens FROM llm_calls ORDER BY id")
+    assert [tuple(x) for x in rows] == [("nvidia", False, 0), ("gemini", True, 10), ("gemini", True, 10)]
+
+
+@pytest.mark.asyncio
+async def test_when_nothing_is_left_the_error_says_whether_waiting_helps(monkeypatch):
+    make(STRONG, monkeypatch=monkeypatch)
+
+    def completion(**options):
+        raise Error(429)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    for _ in range(2):   # the second time the model is resting and is not even asked
+        with pytest.raises(pm_llm.NoModelAvailable) as e:
+            await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")
+        assert e.value.temporary
+    make(monkeypatch=monkeypatch)
+    with pytest.raises(pm_llm.NoModelAvailable) as e:
+        await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")
+    assert not e.value.temporary
+
+
+def test_wait_times_are_read_from_messages():
+    assert pm_llm.retry_after(Error(429, "Please try again in 7m12s.")) == 432
+    assert pm_llm.retry_after(Error(429, "Please retry in 34.5s")) == 34.5
+    assert pm_llm.retry_after(Error(429, '"retryDelay": "20s"')) == 20
+    assert pm_llm.retry_after(Error(429, "slow down")) is None
+
+
+def test_one_refused_key_rests_the_whole_provider():
+    twin = Model("nvidia", "moonshotai/kimi-k3")
+    r = make(STRONG, twin, OTHER)
+    r.failed(STRONG, 401, "", None)
+    assert r.candidates() == [OTHER]
+    r = make(STRONG, OTHER)
+    r.failed(STRONG, 413, "", None)
+    assert r.candidates()[0] == STRONG
+
+
+def test_work_is_spread_over_the_providers():
+    models = [Model(p, n, 100_000) for p, n in (("nvidia", "glm-5"), ("gemini", "gemini-3.8-flash"), ("groq", "gpt-oss-120b"), ("mistral", "devstral-2"))]
+    r, used = make(*models), []
+    for role in ("head", "frontend", "backend", "database", "reviewer", "analyst", "fixer", "cloud") * 5:
+        model = r.candidates(role=role)[0]
+        r.started(model)
+        used.append(model.provider)
+    assert {p for p in used} == {"nvidia", "gemini", "groq", "mistral"}
+    assert max(map(used.count, set(used))) <= 18
+
+
+def test_a_small_daily_quota_is_saved():
+    r = make(STRONG, OTHER)
+    r.providers["nvidia"].daily = 20
+    before = r.score(STRONG) - r.pressure(STRONG)
+    for _ in range(10):
+        r._note_call("nvidia", STRONG.id, __import__("time").monotonic() - 3600)
+    assert r.used_today(STRONG) == (10, 20) and r.score(STRONG) - r.pressure(STRONG) == before - 2
+
+
+def test_every_task_finds_a_specialist():
+    from core import team
+    assert [team.developer_for(c) for c in ("db", "UI", "infra", "testing", "docs", "whatever")] == ["database", "frontend", "cloud", "tester", "docs", "general"]
+    assert team.title("backend", True) == "Junior backend developer" and team.title("fixer", False) == "Bug fixer"
+
+
+def test_local_models_that_can_write_code():
+    installed = [("qwen2.5-coder:7b", 4.7), ("llama3.1:latest", 4.9), ("llama3.2:1b", 1.3), ("moondream:latest", 1.9), ("big:70b", 40), ("nomic-embed-text", 2)]
+    assert [n for n, gb in installed if router_module.usable_local_model({"name": n, "size": gb * 1e9})] == ["qwen2.5-coder:7b", "llama3.1:latest"]

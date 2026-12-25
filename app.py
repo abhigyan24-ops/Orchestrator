@@ -12,11 +12,17 @@ from mcp_server.auth import token_matches
 from mcp_server.server import mcp
 from api.routes import router as api_router
 from api.dashboard import router as dashboard_router
-from db.connection import init_pool, close_pool
-from core.pm_llm import check_openrouter_health
-from core.task_manager import set_sentinel_status, set_swarm_status
+from db.connection import apply_schema, init_pool, close_pool
+from core.router import router as model_router
+from core.workers import restore_swarm, workers
 
 load_dotenv()
+
+# The control room shows text from language models. Even if some of it got into the page as HTML, no script in it would run.
+CONTENT_POLICY = (
+    "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+    "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
 
 # Create FastMCP Streamable HTTP subapp.
 # path="/mcp" means the MCP handler is registered at /mcp inside the subapp.
@@ -35,18 +41,18 @@ async def app_lifespan(app: FastAPI):
     print(f"Connecting to database at {db_url.split('@')[-1]}...")
     await init_pool(db_url)
     print("Database connected.")
+    migrations = await apply_schema()
+    if migrations:
+        print(f"Database updated: {', '.join(migrations)}")
 
-    # Startup health check: Verify configured OpenRouter free models in background
-    asyncio.create_task(check_openrouter_health())
-
-    # Start Sentinel Watchdog monitor loop
-    set_sentinel_status(True)
+    discovery = asyncio.create_task(model_router.ready())   # needs the network, so the server does not wait for it
+    workers.start_watchdog()
+    await restore_swarm()
 
     yield
 
-    # Shutdown: stop the background loops
-    set_swarm_status(False)
-    set_sentinel_status(False)
+    discovery.cancel()
+    await workers.stop()
 
     print("Closing database connection...")
     await close_pool()
@@ -78,7 +84,12 @@ async def mcp_auth_middleware(request: Request, call_next):
         if not token_matches(token):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
 
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static"):
+        response.headers["Cache-Control"] = "no-cache"   # the browser asks whether a file changed, so an update shows at once
+        response.headers["Content-Security-Policy"] = CONTENT_POLICY
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 # Include REST API and dashboard routers

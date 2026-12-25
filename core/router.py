@@ -1,0 +1,370 @@
+"""Chooses which language model does which job.
+
+Free tiers change their models often and limit how much you may send, so nothing here is a fixed chain:
+1. Discover: ask each provider that has a key which models it offers right now.
+2. Rank: start from a rough guess about each model family, then let measured results take over.
+3. Spread: each role prefers other families, and a model loses points as its free quota for today is used up.
+4. Route: skip models that are resting after a rate limit or whose limits are too small for the prompt.
+"""
+import asyncio
+import os
+import re
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from typing import Optional
+
+import aiohttp
+
+from core.team import ROLES
+from db.connection import transaction
+
+REFRESH_SECONDS = 6 * 3600
+
+
+@dataclass(frozen=True)
+class Model:
+    provider: str
+    name: str
+    context: int = 32_000        # most tokens in one request, prompt and answer together
+    created: int = 0
+
+    @property
+    def id(self) -> str:
+        return f"{self.provider}/{self.name}"
+
+    @property
+    def family(self) -> str:
+        return family(self.name)
+
+
+@dataclass
+class Provider:
+    name: str
+    label: str
+    key_envs: tuple[str, ...]
+    pin_envs: tuple[str, ...]    # variables that name a preferred model
+    signup: str
+    request_limit: int = 0       # a cap per request below the model's own context, 0 for none
+    daily: int = 200             # free requests a day, only used to spread the work
+    shared: bool = False         # the daily number counts for all models together
+    base_url: str = ""           # set for providers that are reached through their OpenAI-compatible API
+    key: str = ""
+    problem: str = ""            # why the provider cannot be used right now
+    models: list[Model] = field(default_factory=list)
+
+
+def _providers() -> list[Provider]:
+    return [
+        # Groq's free plan allows 8,000 tokens a minute, so one larger request can never succeed.
+        Provider("groq", "Groq", ("FALLBACK_PM_KEY", "GROQ_API_KEY"), ("FALLBACK_PM_MODEL",),
+                 "https://console.groq.com/keys", request_limit=int(os.environ.get("GROQ_REQUEST_LIMIT", "8000")), daily=100),
+        Provider("gemini", "Google Gemini", ("GEMINI_API_KEY",), ("GEMINI_PM_MODEL",),
+                 "https://aistudio.google.com/apikey"),
+        Provider("openrouter", "OpenRouter", ("OPENROUTER_API_KEY",),
+                 ("OPENROUTER_PM_MODEL", "OPENROUTER_SENTINEL_MODEL"), "https://openrouter.ai/settings/keys", daily=50, shared=True),
+        Provider("mistral", "Mistral", ("MISTRAL_API_KEY",), ("MISTRAL_PM_MODEL",),
+                 "https://console.mistral.ai/api-keys", daily=500),
+        # For development and evaluation, not for production.
+        Provider("nvidia", "NVIDIA", ("NVIDIA_API_KEY",), ("NVIDIA_PM_MODEL",), "https://build.nvidia.com",
+                 base_url="https://integrate.api.nvidia.com/v1"),
+        # 20 requests a day per model: a good reviewer or a last resort.
+        Provider("sambanova", "SambaNova", ("SAMBANOVA_API_KEY",), ("SAMBANOVA_PM_MODEL",),
+                 "https://cloud.sambanova.ai/apis", daily=20, base_url="https://api.sambanova.ai/v1"),
+        Provider("ollama", "Ollama (this computer)", (), ("PRIMARY_PM_MODEL", "PRIMARY_SENTINEL_MODEL"),
+                 "https://ollama.com/download"),
+    ]
+
+
+# Starting guesses only, from 1 to 10. They decide the order until there are results to go by.
+STRENGTH = [
+    (r"gemini.*pro|glm|kimi", 9), (r"gemini.*flash-lite", 6), (r"gemini.*flash", 8.5), (r"nemotron.*ultra", 8.5),
+    (r"gpt-oss-120b|deepseek|mistral-large|devstral|codestral|qwen[34]|minimax", 8), (r"mistral-medium|nemotron|step-", 7),
+    (r"gpt-oss|gemma|mistral-small|qwen", 6),
+]
+NOT_FOR_CODE = re.compile(
+    r"embed|whisper|tts|guard|moderation|orpheus|image|audio|ocr|vision|-vl|omni|robotics|live|toolcall|voxtral|"
+    r"moondream|llava|transcri|translat|clip|video|detect|decision|decider|pii|gliner|cosmos|calibration|starcoder|imagen|veo|lyria|aqa|computer-use", re.I
+)
+
+
+def family(name: str) -> str:
+    """glm, gemini, qwen ... Two models of one family tend to make the same mistakes."""
+    match = re.search(r"[a-z]+", name.split("/")[-1].lower())
+    return match.group(0) if match else name.lower()
+
+
+def strength(name: str) -> float:
+    name = name.lower()
+    score = next((s for pattern, s in STRENGTH if re.search(pattern, name)), 5.0)
+    size = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)b(?![a-z])", name)
+    if size and float(size.group(1)) < 10:
+        score = min(score, 3 + float(size.group(1)) / 10 + (0.2 if "coder" in name else 0))
+    version = re.search(r"(\d+(?:\.\d+)?)", name.split("/")[-1])
+    return score + (min(float(version.group(1)), 10) * 0.05 if version else 0)
+
+
+class Router:
+    def __init__(self):
+        self.providers: dict[str, Provider] = {}
+        self._loaded_at = 0.0
+        self._lock = asyncio.Lock()
+        self._resting: dict[str, tuple[float, str]] = {}   # model or provider id -> (until, reason)
+        self._strikes: dict[str, int] = {}
+        self._record: dict[str, tuple[int, int]] = {}      # model id -> (passed, tried)
+        self._calls: dict[str, deque] = defaultdict(deque) # model or provider id -> times of the calls of the last 24 hours
+
+    # ---- Discover ----
+
+    async def ready(self, force: bool = False) -> None:
+        """Load the providers when that has not happened yet, or not for a while."""
+        async with self._lock:
+            if self.providers and not force and time.monotonic() - self._loaded_at < REFRESH_SECONDS:
+                return
+            stored = await self._stored_keys()
+            allowed = {p.strip().lower() for p in os.environ.get("LLM_PROVIDERS", "").split(",") if p.strip()}
+            found = [p for p in _providers() if not allowed or p.name in allowed]
+            for p in found:
+                p.key = next((os.environ[e].strip() for e in p.key_envs if os.environ.get(e, "").strip()), "") or stored.get(p.name, "")
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                await asyncio.gather(*(self._discover(session, p) for p in found))
+            self.providers = {p.name: p for p in found}
+            await self._load_record()
+            self._loaded_at = time.monotonic()
+            for p in found:
+                print(f"Router: {p.label}: {len(p.models)} usable models. {p.problem}".rstrip())
+
+    async def _stored_keys(self) -> dict[str, str]:
+        """Keys that were added on the Keys page. The tool name has to be the provider's name."""
+        from core.encryption import decrypt_key
+        async with transaction() as c:
+            rows = await c.fetch(
+                "SELECT lower(tool_name) AS name, api_key FROM api_credentials "
+                "WHERE tool_type = 'api_based' ORDER BY sequence_order DESC, id DESC"
+            )
+        keys = {}
+        for row in rows:
+            name = {"google": "gemini", "google gemini": "gemini"}.get(row["name"], row["name"])
+            if name in ("groq", "gemini", "openrouter", "mistral", "nvidia", "sambanova"):
+                try:
+                    keys[name] = decrypt_key(row["api_key"])
+                except Exception:
+                    print(f"Router: the stored {name} key cannot be decrypted. Was ENCRYPTION_KEY changed?")
+        return keys
+
+    async def _discover(self, session: aiohttp.ClientSession, p: Provider) -> None:
+        pinned = [os.environ[e].strip() for e in p.pin_envs if os.environ.get(e, "").strip()]
+        pinned = [re.sub(rf"^{p.name}/", "", name) for name in pinned]
+        if p.name == "ollama":
+            await self._discover_ollama(session, p, pinned)
+            return
+        if not p.key:
+            p.problem = "No key."
+            return
+        try:
+            p.models = [m for m in await self._list_models(session, p) if not NOT_FOR_CODE.search(m.name)]
+        except Exception as e:
+            p.problem = f"Could not load the model list: {e or type(e).__name__}"
+            p.models = [Model(p.name, name) for name in pinned]
+            return
+        for name in pinned:
+            if name not in {m.name for m in p.models}:
+                print(f"Router: {p.label} does not offer '{name}' any more. Using the models it has now.")
+        if not p.models:
+            p.problem = "It offers no free text model right now."
+
+    async def _discover_ollama(self, session, p: Provider, pinned: list[str]) -> None:
+        url = os.environ.get("PRIMARY_PM_URL", "").strip()
+        if not url:
+            p.problem = "PRIMARY_PM_URL is not set."
+            return
+        p.key = "local"
+        context = int(os.environ.get("LOCAL_CONTEXT_TOKENS", "16384"))
+        base = re.sub(r"/v1/?$", "", url)
+        try:
+            async with session.get(f"{base}/api/tags") as resp:
+                installed = [m["name"] for m in (await resp.json())["models"] if usable_local_model(m)]
+        except Exception:
+            p.problem = f"Ollama does not answer at {base}."
+            return
+        p.models = [Model(p.name, name, context) for name in installed]
+        if not p.models:
+            p.problem = "No model that can write code is installed. Run: ollama pull qwen2.5-coder:7b"
+
+    async def _list_models(self, session, p: Provider) -> list[Model]:
+        url, headers = {
+            "groq": ("https://api.groq.com/openai/v1/models", {"Authorization": f"Bearer {p.key}"}),
+            "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {"x-goog-api-key": p.key}),
+            "openrouter": ("https://openrouter.ai/api/v1/models", {}),
+            "mistral": ("https://api.mistral.ai/v1/models", {"Authorization": f"Bearer {p.key}"}),
+        }.get(p.name) or (f"{p.base_url}/models", {"Authorization": f"Bearer {p.key}"})
+        async with session.get(url, headers=headers) as resp:
+            if resp.status in (400, 401, 403):
+                raise RuntimeError("the key was refused.")
+            if resp.status != 200:
+                raise RuntimeError(f"error {resp.status}.")
+            data = await resp.json()
+        return parse_model_list(p.name, data)
+
+    async def _load_record(self) -> None:
+        async with transaction() as c:
+            rows = await c.fetch(
+                "SELECT provider || '/' || model AS id, COUNT(*) FILTER (WHERE outcome = 'passed') AS passed, "
+                "COUNT(*) AS tried FROM llm_calls WHERE outcome IS NOT NULL "
+                "AND created_at > NOW() - INTERVAL '60 days' GROUP BY 1"
+            )
+            calls = await c.fetch(
+                "SELECT provider, model, EXTRACT(EPOCH FROM NOW() - created_at)::float AS age FROM llm_calls "
+                "WHERE created_at > NOW() - INTERVAL '24 hours' ORDER BY created_at"
+            )
+        self._record = {r["id"]: (r["passed"], r["tried"]) for r in rows}
+        self._calls.clear()
+        for r in calls:
+            self._note_call(r["provider"], f"{r['provider']}/{r['model']}", time.monotonic() - r["age"])
+
+    # ---- Rank and route ----
+
+    def score(self, model: Model) -> float:
+        """The guess about the family, moved up or down by up to 4 points as results come in."""
+        passed, tried = self._record.get(model.id, (0, 0))
+        measured = ((passed + 1) / (tried + 2) - 0.5) * 8 * min(1.0, tried / 8)
+        guess = strength(model.name)
+        if model.provider == "ollama":
+            guess = min(guess, 4.1)    # "llama3.1:latest" does not say that it is a small one
+        return guess + measured
+
+    def _note_call(self, provider: str, model_id: str, at: float) -> None:
+        for key in (provider, model_id):
+            self._calls[key].append(at)
+
+    def started(self, model: Model) -> None:
+        self._note_call(model.provider, model.id, time.monotonic())
+
+    def used_today(self, model: Model) -> tuple[int, int]:
+        """Requests in the last 24 hours, and how many are free. For a shared quota, those of the whole provider."""
+        provider = self.providers.get(model.provider)
+        if provider is None or provider.name == "ollama":
+            return 0, 0
+        calls = self._calls[model.provider if provider.shared else model.id]
+        while calls and calls[0] < time.monotonic() - 86_400:
+            calls.popleft()
+        return len(calls), provider.daily
+
+    def pressure(self, model: Model) -> float:
+        """Points a model loses because of recent use. This is what spreads the work over all providers."""
+        used, daily = self.used_today(model)
+        if not daily:
+            return 0.0
+        minute = sum(1 for at in list(self._calls[model.id])[-20:] if at > time.monotonic() - 60)
+        return 4 * min(1.5, used / daily) + 0.4 * minute
+
+    def limit(self, model: Model) -> int:
+        provider = self.providers.get(model.provider)
+        cap = provider.request_limit if provider else 0
+        return min(model.context, cap) if cap else model.context
+
+    def is_resting(self, model: Model) -> bool:
+        now = time.monotonic()
+        return any(self._resting.get(k, (0, ""))[0] > now for k in (model.id, model.provider))
+
+    def candidates(self, tokens: int = 0, light: bool = False, avoid_family: str = "",
+                   last: tuple[str, ...] = (), role: str = "") -> list[Model]:
+        """Models that can take a request of this size, best first.
+
+        light: small jobs go to small models, so the strong ones keep their quota for writing code.
+        avoid_family: the reviewer must not share the writer's blind spots.
+        last: models that already failed at this task come after all others.
+        """
+        models = [
+            m for p in self.providers.values() for m in p.models
+            if self.limit(m) >= tokens and not self.is_resting(m) and m.family != avoid_family
+        ]
+        likes = ROLES[role].likes if role in ROLES else ()
+
+        def order(m: Model):
+            fit = -abs(self.score(m) - 6.3) if light else self.score(m)
+            return (m.id in last, -(fit + (1.2 if m.family in likes else 0) - self.pressure(m)), m.id)
+        return sorted(models, key=order)
+
+    def prompt_budget(self) -> int:
+        """The largest prompt, in tokens, that the best models can take. A third stays free for the answer."""
+        best = self.candidates()[:3]
+        return max((self.limit(m) for m in best), default=8000) * 2 // 3
+
+    def rest(self, key: str, seconds: float, reason: str) -> None:
+        self._resting[key] = (time.monotonic() + seconds, reason)
+
+    def succeeded(self, model: Model) -> None:
+        self._strikes.pop(model.id, None)
+
+    def failed(self, model: Model, status: int, message: str, retry_after: Optional[float]) -> None:
+        """Decide how long a model stays out after an error."""
+        self._strikes[model.id] = strikes = self._strikes.get(model.id, 0) + 1
+        if status == 429:
+            whole_account = "free-models-per" in message   # OpenRouter's limit for all free models together
+            wait = retry_after or min(3600, 60 * 2 ** (strikes - 1))
+            self.rest(model.provider if whole_account else model.id, wait, "Rate limit reached")
+        elif status in (401, 402, 403):
+            self.rest(model.provider if status == 401 else model.id, 3600, "The provider refused the request")
+        elif status == 404:
+            self.rest(model.id, 12 * 3600, "The model is not available")
+        elif status != 413:   # 413 only means that this one prompt was too long
+            self.rest(model.id, min(1800, 60 * strikes), "The last request failed")
+
+    def next_free_in(self) -> Optional[float]:
+        """Seconds until the next resting model is back, or None when nothing is resting."""
+        now = time.monotonic()
+        waits = [until - now for until, _ in self._resting.values() if until > now]
+        return min(waits) if waits else None
+
+    async def rate(self, call_id: Optional[int], model_id: str, outcome: str) -> None:
+        """Remember what became of the code a model wrote."""
+        passed, tried = self._record.get(model_id, (0, 0))
+        self._record[model_id] = (passed + (outcome == "passed"), tried + 1)
+        if call_id:
+            async with transaction() as c:
+                await c.execute("UPDATE llm_calls SET outcome = $1 WHERE id = $2", outcome, call_id)
+
+    def overview(self) -> list[dict]:
+        now = time.monotonic()
+        result = []
+        for p in self.providers.values():
+            models = []
+            for m in sorted(p.models, key=self.score, reverse=True):
+                until, reason = max(self._resting.get(m.id, (0, "")), self._resting.get(p.name, (0, "")))
+                passed, tried = self._record.get(m.id, (0, 0))
+                used, daily = self.used_today(m)
+                models.append({
+                    "used_today": used, "daily": daily,
+                    "name": m.name, "family": m.family, "score": round(self.score(m), 1), "limit": self.limit(m),
+                    "passed": passed, "tried": tried, "rests_for": max(0, round(until - now)), "reason": reason if until > now else "",
+                })
+            result.append({"name": p.name, "label": p.label, "has_key": bool(p.key), "problem": p.problem, "signup": p.signup, "models": models})
+        return result
+
+
+def usable_local_model(m: dict) -> bool:
+    """Big enough to follow instructions, small enough for a home computer (LOCAL_MODEL_MAX_GB)."""
+    size = (m.get("size") or 0) / 1e9
+    return 1.8 <= size <= float(os.environ.get("LOCAL_MODEL_MAX_GB", "6")) and not NOT_FOR_CODE.search(m["name"])
+
+
+def parse_model_list(provider: str, data: dict) -> list[Model]:
+    if provider == "gemini":
+        return [
+            Model("gemini", m["name"].removeprefix("models/"), m.get("inputTokenLimit") or 32_000)
+            for m in data.get("models", [])
+            if "generateContent" in m.get("supportedGenerationMethods", []) and m["name"].startswith("models/gemini")
+        ]
+    models = []
+    for m in data.get("data", []):
+        if provider == "openrouter" and (not m["id"].endswith(":free") or m["id"].startswith("~")):
+            continue   # never a paid model, and no aliases of models that are in the list anyway
+        if provider == "mistral" and not (m.get("capabilities") or {}).get("completion_chat", True):
+            continue
+        context = m.get("context_length") or m.get("context_window") or m.get("max_context_length") or 32_000
+        models.append(Model(provider, m["id"], context, m.get("created") or 0))
+    return models
+
+
+router = Router()

@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -7,21 +9,14 @@ import sys
 import tempfile
 from typing import Tuple, List, Dict, Optional
 
+from core.repo_map import list_files
+
 # The only variables that generated code can see. Everything else, such as DATABASE_URL, ENCRYPTION_KEY
 # and the LLM keys, stays with the server.
 VISIBLE_ENV = {
     "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
     "LANG", "LC_ALL", "PROGRAMFILES", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
 }
-
-# Patterns for identifying test files
-TEST_FILE_PATTERNS = [
-    r"tests?[/\\].+\.(js|ts|py|mjs|cjs)$",
-    r"__tests__[/\\].+\.(js|ts|py|mjs|cjs)$",
-    r".+[._-](test|spec)\.(js|ts|py|mjs|cjs)$",
-    r".+[/\\].+[._-](test|spec)\.(js|ts|py|mjs|cjs)$",
-    r".+[/\\]test_.+\.py$",
-]
 
 # Patterns for detecting non-trivial assertions
 ASSERTION_PATTERNS = [
@@ -45,9 +40,16 @@ TRIVIAL_ASSERTION_PATTERNS = [
 
 
 def is_test_file(filepath: str) -> bool:
-    """Check if a filepath matches common test naming conventions."""
-    norm = filepath.replace("\\", "/")
-    return any(re.search(pat, norm, re.IGNORECASE) for pat in TEST_FILE_PATTERNS)
+    """Whether a runner should run this file. Helpers such as conftest.py do not count."""
+    *folders, name = filepath.replace("\\", "/").lower().split("/")
+    if name.endswith(".py"):
+        return name.startswith("test_") or name.endswith("_test.py")
+    if not name.endswith((".js", ".mjs", ".cjs", ".ts")):
+        return False
+    if re.search(r"[._-](test|spec)\.\w+$", name):
+        return True
+    in_folder = any(f in ("test", "tests", "__tests__") for f in folders)
+    return in_folder and not re.search(r"helper|setup|fixture|config|util|mock|index\.", name)
 
 
 def inspect_test_content(content: str) -> Tuple[bool, str]:
@@ -83,17 +85,7 @@ def inspect_test_content(content: str) -> Tuple[bool, str]:
 
 def find_test_files_in_dir(directory: str) -> List[str]:
     """Find all test files present on disk in the directory."""
-    test_files = []
-    for root, dirs, files in os.walk(directory):
-        # Skip .git and node_modules
-        if ".git" in root or "node_modules" in root or ".venv" in root:
-            continue
-        for f in files:
-            full = os.path.join(root, f)
-            rel = os.path.relpath(full, directory)
-            if is_test_file(rel):
-                test_files.append(rel)
-    return test_files
+    return [f for f in list_files(directory) if is_test_file(f)]
 
 
 def synthesize_smoke_test_if_missing(workspace_dir: str, generated_files: Dict[str, str]) -> Optional[str]:
@@ -210,11 +202,66 @@ try {
 def clean_env(home: str) -> Dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k.upper() in VISIBLE_ENV}
     env.update({"HOME": home, "USERPROFILE": home, "CI": "true", "PYTHONDONTWRITEBYTECODE": "1"})
+    env["npm_config_cache"] = os.path.join(CACHE, "npm")
+    packages = _python_packages(home)
+    if packages and os.path.isdir(packages):
+        env["PYTHONPATH"] = packages
     return env
 
 
-def execute_test_command(cmd: List[str], cwd: str, timeout: int = 45) -> Tuple[int, str]:
+# Downloaded packages are kept between tasks, because every attempt needs the same ones.
+CACHE = os.path.join(tempfile.gettempdir(), "orchestrator_cache")
+
+
+def _python_packages(repo: str) -> Optional[str]:
+    """The folder for the packages in requirements.txt. Its name changes when the file does."""
+    try:
+        with open(os.path.join(repo, "requirements.txt"), "rb") as f:
+            return os.path.join(CACHE, "py-" + hashlib.sha256(f.read()).hexdigest()[:16])
+    except OSError:
+        return None
+
+
+def install_dependencies(repo: str) -> str:
+    """Install what the project declares. Install scripts of packages do not run. Returns the error, or nothing."""
+    if os.environ.get("SWARM_INSTALL_DEPS", "1") != "1":
+        return ""
+    packages = _python_packages(repo)
+    if packages and not os.path.isdir(packages):
+        part = f"{packages}.{os.getpid()}.part"
+        code, out = execute_test_command([
+            sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary=:all:",
+            "--target", part, "-r", "requirements.txt"], cwd=repo, timeout=INSTALL_TIMEOUT)
+        if code != 0:
+            shutil.rmtree(part, ignore_errors=True)
+            return f"The packages in requirements.txt could not be installed:\n{out[-3000:]}"
+        try:
+            os.rename(part, packages)
+        except OSError:   # another worker was faster
+            shutil.rmtree(part, ignore_errors=True)
+    try:
+        with open(os.path.join(repo, "package.json"), encoding="utf-8") as f:
+            package = json.load(f)
+    except OSError:
+        return ""
+    except ValueError as e:
+        return f"package.json is not valid JSON: {e}"
+    if package.get("dependencies") or package.get("devDependencies"):
+        command = "ci" if os.path.exists(os.path.join(repo, "package-lock.json")) else "install"
+        code, out = execute_test_command(
+            ["npm", command, "--ignore-scripts", "--no-audit", "--no-fund"], cwd=repo, timeout=INSTALL_TIMEOUT)
+        if code != 0:
+            return f"npm {command} failed:\n{out[-3000:]}"
+    return ""
+
+
+INSTALL_TIMEOUT = 240
+TEST_TIMEOUT = int(os.environ.get("SWARM_TEST_TIMEOUT_SECONDS", "120"))
+
+
+def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None) -> Tuple[int, str]:
     """Run a test command with timeout, capturing stdout and stderr combined."""
+    timeout = timeout or TEST_TIMEOUT
     # On Windows npm is npm.cmd, which only the full path finds.
     cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     try:
@@ -319,22 +366,27 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
     return True, f"ALL TESTS PASSED (Zero failures across {len(test_files)} test files):\n\n{full_output}"
 
 
-def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, str]]) -> Tuple[bool, str]:
+def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]]) -> Tuple[bool, str]:
     """Run the tests in a copy without .git, so generated code cannot change what gets committed next."""
     with tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
         shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
 
+        if files_written is None and not find_test_files_in_dir(copy):
+            return True, "The repository has no tests yet, so there is nothing to check."
+        problem = install_dependencies(copy)
+        if problem:
+            return False, f"FAILED: {problem}"
+
         if files_written is None:
-            if not find_test_files_in_dir(copy):
-                return True, "The repository has no tests yet, so there is nothing to check."
+            pass
         else:
-            written_tests = {k: v for k, v in files_written.items() if is_test_file(k)}
+            written_tests = {k: v for k, v in files_written.items() if v is not None and is_test_file(k)}
             for name, code in written_tests.items():
                 is_valid, reason = inspect_test_content(code)
                 if not is_valid:
                     return False, f"FAILED: {name}: {reason}"
-            if not written_tests:
+            if not written_tests and not find_test_files_in_dir(copy):
                 synthesize_smoke_test_if_missing(copy, files_written)
         return run_test_suite(copy)
 
@@ -344,15 +396,6 @@ async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str,
     return await asyncio.to_thread(_run_in_copy, workspace_dir, files_written)
 
 
-async def check_cascading_dependency_health(workspace_dir: str, depends_on_id: int) -> Tuple[bool, str]:
-    """
-    Before starting a task whose dependency was merged, check that the default branch still passes its tests.
-    This keeps one broken merge from spreading into the tasks that build on it.
-    """
-    passed, output = await asyncio.to_thread(_run_in_copy, workspace_dir, None)
-    if passed:
-        return True, output
-    return False, (
-        f"Not started: the default branch fails its tests after task #{depends_on_id}.\n"
-        f"Fix the branch, then retry this task.\n\n{output}"
-    )
+async def check_default_branch(workspace_dir: str) -> Tuple[bool, str]:
+    """Run the tests that are already in the repository, before anything is changed."""
+    return await asyncio.to_thread(_run_in_copy, workspace_dir, None)

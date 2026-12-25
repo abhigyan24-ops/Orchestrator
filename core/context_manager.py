@@ -2,7 +2,7 @@ from typing import Optional
 
 from asyncpg import Connection
 
-from db.connection import get_connection
+from db.connection import get_connection, transaction
 from core.models import ProjectContext
 
 
@@ -62,3 +62,13 @@ async def upsert_context(
     else:
         async with get_connection() as c:
             return await _execute(c)
+
+
+async def append_progress(project_id: str, line: str, conn: Optional[Connection] = None) -> None:
+    """Add one line to the progress log and keep the newest hundred lines."""
+    async with transaction(conn) as c:
+        await c.execute(
+            "INSERT INTO project_context (project_id, updated_at) VALUES ($1, NOW()) ON CONFLICT (project_id) DO NOTHING", project_id)
+        old = await c.fetchval("SELECT progress_log FROM project_context WHERE project_id = $1 FOR UPDATE", project_id)
+        log = "\n".join([*(old or "").splitlines()[-99:], line])
+        await c.execute("UPDATE project_context SET progress_log = $2, updated_at = NOW() WHERE project_id = $1", project_id, log)
