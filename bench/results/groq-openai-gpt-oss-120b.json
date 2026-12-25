@@ -1,0 +1,89 @@
+{
+ "label": "openai/gpt-oss-120b",
+ "kind": "model",
+ "model": "groq/openai/gpt-oss-120b",
+ "version": "",
+ "results": {
+  "01-slug": {
+   "solved": true,
+   "seconds": 2.5,
+   "why": ""
+  },
+  "02-cart": {
+   "solved": true,
+   "seconds": 1.6,
+   "why": ""
+  },
+  "03-duration": {
+   "solved": true,
+   "seconds": 1.6,
+   "why": ""
+  },
+  "04-pages": {
+   "solved": true,
+   "seconds": 1.3,
+   "why": ""
+  },
+  "05-ranking": {
+   "solved": false,
+   "seconds": 1.2,
+   "why": "Unusable answer: No code block names its file. Start every block with ```language path/to/file."
+  },
+  "06-report": {
+   "solved": true,
+   "seconds": 3.3,
+   "why": ""
+  },
+  "07-cache": {
+   "solved": true,
+   "seconds": 3.6,
+   "why": ""
+  },
+  "08-retry": {
+   "solved": true,
+   "seconds": 4.5,
+   "why": ""
+  },
+  "09-events": {
+   "solved": true,
+   "seconds": 4.4,
+   "why": ""
+  },
+  "10-split": {
+   "solved": true,
+   "seconds": 2.8,
+   "why": ""
+  },
+  "11-slots": {
+   "solved": true,
+   "seconds": 3.8,
+   "why": ""
+  },
+  "12-stock": {
+   "solved": true,
+   "seconds": 4.2,
+   "why": ""
+  },
+  "13-formula": {
+   "solved": false,
+   "seconds": 6.3,
+   "why": "Failed: test_values[-2 ^ 2--4], test_values[2 ^ -1 ^ 2-0.5]"
+  },
+  "14-router": {
+   "solved": false,
+   "seconds": 7.5,
+   "why": "Failed: match: slashes"
+  },
+  "15-undo": {
+   "solved": false,
+   "seconds": 7.1,
+   "why": "Failed: test_nested, test_inner_rollback, test_changes, test_shell_words"
+  },
+  "16-pipeline": {
+   "solved": false,
+   "seconds": 8.3,
+   "why": "Failed: the first of several failures"
+  }
+ },
+ "measured": "2026-12-26"
+}

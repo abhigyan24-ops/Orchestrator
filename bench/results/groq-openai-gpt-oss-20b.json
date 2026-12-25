@@ -1,0 +1,89 @@
+{
+ "label": "openai/gpt-oss-20b",
+ "kind": "model",
+ "model": "groq/openai/gpt-oss-20b",
+ "version": "",
+ "results": {
+  "01-slug": {
+   "solved": false,
+   "seconds": 2.4,
+   "why": "Failed: test_cut_between_words"
+  },
+  "02-cart": {
+   "solved": false,
+   "seconds": 1.7,
+   "why": "Unusable answer: shop/cart.py: SEARCH is empty. Copy the lines you want to change."
+  },
+  "03-duration": {
+   "solved": true,
+   "seconds": 2.0,
+   "why": ""
+  },
+  "04-pages": {
+   "solved": false,
+   "seconds": 1.9,
+   "why": "Unusable answer: It called a tool that does not exist."
+  },
+  "05-ranking": {
+   "solved": false,
+   "seconds": 0.8,
+   "why": "Unusable answer: It called a tool that does not exist."
+  },
+  "06-report": {
+   "solved": true,
+   "seconds": 3.7,
+   "why": ""
+  },
+  "07-cache": {
+   "solved": false,
+   "seconds": 2.2,
+   "why": "Unusable answer: It called a tool that does not exist."
+  },
+  "08-retry": {
+   "solved": true,
+   "seconds": 6.5,
+   "why": ""
+  },
+  "09-events": {
+   "solved": false,
+   "seconds": 4.6,
+   "why": "Failed: once can be removed, the same function twice"
+  },
+  "10-split": {
+   "solved": false,
+   "seconds": 3.2,
+   "why": "Failed: test_refund"
+  },
+  "11-slots": {
+   "solved": true,
+   "seconds": 4.0,
+   "why": ""
+  },
+  "12-stock": {
+   "solved": false,
+   "seconds": 2.4,
+   "why": "Unusable answer: It called a tool that does not exist."
+  },
+  "13-formula": {
+   "solved": false,
+   "seconds": 5.5,
+   "why": "Unusable answer: It called a tool that does not exist."
+  },
+  "14-router": {
+   "solved": false,
+   "seconds": 6.0,
+   "why": "Failed: match: slashes, match: nothing extra, 404 and 405"
+  },
+  "15-undo": {
+   "solved": false,
+   "seconds": 4.3,
+   "why": "The tests could not run with this answer."
+  },
+  "16-pipeline": {
+   "solved": false,
+   "seconds": 7.4,
+   "why": "Unusable answer: No code block names its file. Start every block with ```language path/to/file."
+  }
+ },
+ "measured": "2026-12-26"
+}

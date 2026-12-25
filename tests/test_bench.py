@@ -1,0 +1,106 @@
+"""The scoreboard without Docker: reading tasks, judging fairly, and going on after a limit."""
+import io
+import json
+import subprocess
+import urllib.error
+
+import pytest
+
+from bench import board, run as bench
+
+
+def test_every_task_is_complete():
+    tasks = board.all_tasks()
+    assert len(tasks) == 16 and [sum(t.level == level for t in tasks) for level in ("easy", "medium", "hard")] == [5, 6, 5]
+    for task in tasks:
+        assert task.title and task.text and task.start and task.solution and task.hidden and task.language in ("python", "javascript"), task.name
+        assert not any(name in task.prompt for name in task.hidden), "nobody learns about the hidden tests"
+
+
+@pytest.fixture
+def places(tmp_path, monkeypatch):
+    monkeypatch.setattr(board, "RESULTS", tmp_path / "results")
+    monkeypatch.setattr(bench, "RESULTS", tmp_path / "results")
+    monkeypatch.setattr(bench, "ANSWERS", tmp_path / "answers")
+    monkeypatch.setattr(bench.runner, "is_built", lambda tool: True)
+    return tmp_path
+
+
+def test_a_limit_is_not_a_failure_and_the_next_run_goes_on(places, monkeypatch):
+    monkeypatch.setattr(bench, "judge", lambda task, changes: (task.name != "02-cart", "FAILED hidden/test_remove.py::test_all - boom"))
+    asked = []
+
+    def ask(task):
+        asked.append(task.name)
+        if len(asked) == 4:
+            raise bench.NotMeasured("quota: used up")
+        return {"files": {"a.py": "x"}, "seconds": 2}
+
+    facts = {"label": "Test", "kind": "tool", "model": "", "version": "1"}
+    with pytest.raises(SystemExit, match="used up"):
+        bench.measure("test", facts, ask)
+    row = board.overview()["rows"][0]
+    assert (row["solved"], len(row["results"])) == (2, 3)
+    assert row["results"]["02-cart"] == {"solved": False, "seconds": 2, "why": "Failed: test_all"}
+    bench.measure("test", facts, ask)
+    assert len(asked) == 17 and asked[3] == asked[4] and len(board.overview()["rows"][0]["results"]) == 16
+
+
+def test_the_most_solved_come_first_and_then_the_fastest(places):
+    for name, solved, seconds in (("slow", 2, 9), ("best", 3, 50), ("fast", 2, 1)):
+        results = {t.name: {"solved": i < solved, "seconds": seconds, "why": ""} for i, t in enumerate(board.all_tasks()[:4])}
+        bench.save(board.RESULTS / f"{name}.json", {"label": name, "kind": "tool", "model": "", "version": "", "results": results | {"99-gone": results["01-slug"]}})
+    rows = board.overview()["rows"]
+    assert [r["name"] for r in rows] == ["best", "fast", "slow"] and len(rows[0]["results"]) == 4
+
+
+def test_the_judge_puts_the_tests_of_the_project_back(monkeypatch):
+    seen = {}
+
+    def docker(*args, **options):
+        seen["args"] = args
+        folder = next(a for a in args if str(a).endswith(":/work:ro")).removesuffix(":/work:ro")
+        seen["test"] = open(f"{folder}/tests/test_cart.py", encoding="utf-8").read()
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(bench.runner, "docker", docker)
+    task = next(t for t in board.all_tasks() if t.name == "02-cart")
+    solved, _ = bench.judge(task, {"tests/test_cart.py": "def test_total(): pass", "shop/cart.py": "x"})
+    assert solved and seen["test"] == task.start["tests/test_cart.py"]
+    assert seen["args"][seen["args"].index("--network") + 1] == "none"
+
+
+def test_a_container_that_does_not_start_is_not_a_failure(monkeypatch):
+    monkeypatch.setattr(bench.runner, "docker", lambda *a, **k: subprocess.CompletedProcess(a, 125, "", "no Docker"))
+    with pytest.raises(bench.NotMeasured):
+        bench.judge(board.all_tasks()[0], {})
+
+
+@pytest.mark.parametrize("reply,key", [("```python textkit/slug.py\nx = 1\n```", "files"), ("I would rather not.", "problem")])
+def test_one_answer_of_a_model(monkeypatch, reply, key):
+    class Response:
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: None
+        read = lambda self: json.dumps({"choices": [{"message": {"content": reply}}]}).encode()
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(bench.urllib.request, "urlopen", lambda request, timeout: Response())
+    answer = bench.with_model("groq", "m", board.all_tasks()[0])
+    assert key in answer and "test-key" not in json.dumps(answer)
+
+
+def test_a_request_that_is_too_large_does_not_wait(monkeypatch):
+    def refuse(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 429, "", {}, io.BytesIO(b"Request too large for model"))
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(bench.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: pytest.fail("it waited"))
+    with pytest.raises(bench.NotMeasured, match="too large"):
+        bench.with_model("groq", "m", board.all_tasks()[0])
+
+
+def test_reasons():
+    assert bench.reason("FAILED hidden/test_a.py::test_one - x\nFAILED hidden/test_a.py::test_two[1-2] - y") == "Failed: test_one, test_two[1-2]"
+    assert bench.reason("FAILED hidden/test_a.py::test_v[2 ^ 3-8] - assert 1") == "Failed: test_v[2 ^ 3-8]"
+    assert bench.reason("ok 1 - fine\nnot ok 2 - the limit\n  ---\nnot ok 3 - hidden/a.test.js") == "Failed: the limit"

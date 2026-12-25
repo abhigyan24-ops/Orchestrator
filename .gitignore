@@ -46,3 +46,6 @@ docker/pgdata/
 expense_tracker/
 scratch/
 
+
+# What the participants of the scoreboard answered
+bench/answers/

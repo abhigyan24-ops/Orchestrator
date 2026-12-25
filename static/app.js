@@ -506,6 +506,49 @@ async function drawTeam() {
     ];
 }
 
+// ---- Scoreboard ----
+
+const LEVELS = [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']];
+const named = row => row.kind === 'tool' ? row.label : shortModel(row.model);
+const duration = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : `${(s / 60).toFixed(1)} min`;
+
+async function drawScores() {
+    const { tasks, rows } = await api('/scoreboard');
+    if (!rows.length) return h('div', { class: 'empty' }, h('h2', {}, 'Nothing measured yet'), h('p', {}, 'docs/SCOREBOARD.md explains how to measure a coding tool or a model.'));
+    const of = (row, level) => tasks.filter(t => t.level === level && row.results[t.name]);
+    const cell = (row, t) => {
+        const r = row.results[t.name];
+        return h('td', { class: r ? r.solved ? 'yes' : 'no' : '' }, r ? [r.solved ? 'Solved' : 'Not solved', ' ', h('small', {}, duration(r.seconds))] : 'Not measured');
+    };
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Who solves the most'),
+            h('p', {}, `Everybody gets the same ${tasks.length} coding tasks and one try. Hidden tests decide, not another model. A lead of one or two tasks can be luck.`)),
+        h('ol', { class: 'scores' }, rows.map(row => {
+            const measured = Object.keys(row.results).length;
+            return h('li', {},
+                h('h3', {}, named(row)), h('p', { class: 'total' }, h('b', {}, row.solved), ` of ${measured} solved`),
+                h('p', {}, row.kind === 'tool' ? 'Coding tool. It may look around and run code.' : 'Model alone, with one answer.', row.kind === 'tool' ? row.model && ` Uses ${shortModel(row.model)}.` : ` Reached through ${row.model.split('/')[0]}.`,
+                    ` Usually ${duration(row.seconds)} per task.`, measured < tasks.length && ` ${plural(tasks.length - measured, 'task')} not measured yet.`),
+                h('dl', {}, LEVELS.filter(([level]) => of(row, level).length).map(([level, name]) => {
+                    const mine = of(row, level), solved = mine.filter(t => row.results[t.name].solved).length;
+                    return h('div', {}, h('dt', {}, name), h('dd', {}, `${solved} of ${mine.length}`),
+                        h('span', { class: 'marks', 'aria-hidden': 'true' }, mine.map((_, i) => h('i', { class: i < solved ? 'yes' : '' }))));
+                })));
+        })),
+        h('div', { class: 'heading' }, h('h2', {}, 'Every task')),
+        h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Result of every task' }, h('table', { class: 'results' },
+            h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Task'), rows.map(r => h('th', { scope: 'col' }, named(r))))),
+            h('tbody', {}, tasks.map(t => h('tr', {}, h('th', { scope: 'row' }, t.title, ' ', h('small', {}, `${LEVELS.find(l => l[0] === t.level)?.[1]}, ${t.language === 'python' ? 'Python' : 'JavaScript'}`)), rows.map(r => cell(r, t))))))),
+        h('div', { class: 'heading' }, h('h2', {}, 'What went wrong')),
+        rows.map(row => {
+            const missed = tasks.filter(t => row.results[t.name] && !row.results[t.name].solved);
+            return h('details', { class: 'missed' }, h('summary', {}, `${named(row)}: ${missed.length ? plural(missed.length, 'task') : 'nothing'}`),
+                h('ul', {}, missed.map(t => h('li', {}, h('b', {}, t.title), ' ', row.results[t.name].why))));
+        }),
+        h('p', { class: 'measured' }, `Measured ${[...new Set(rows.map(r => r.measured))].sort().join(', ')}. Tools and models change, so newer versions can do better or worse.`),
+    ];
+}
+
 // ---- Keys ----
 
 async function drawKeys() {
@@ -667,7 +710,7 @@ function showRunnerKey(key) {
 
 // ---- Pages ----
 
-const PAGES = { board: drawBoard, plan: drawPlan, team: drawTeam, keys: drawKeys, connect: drawConnect };
+const PAGES = { board: drawBoard, plan: drawPlan, team: drawTeam, scores: drawScores, keys: drawKeys, connect: drawConnect };
 const place = () => location.hash.slice(1).split('/');
 let drawing = 0;
 

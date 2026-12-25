@@ -1,0 +1,45 @@
+# The scoreboard
+
+Which coding tool or model solves the most? The scoreboard gives all of them the same 16 tasks and shows the result on the **Scores** page.
+
+## How a result comes about
+
+1. A participant gets the text of a task and a fresh copy of a small project. Coding tools work in the locked container of the [runner](RUNNER.md).
+2. Then the hidden tests are added. The participant never sees them and does not know what they are called.
+3. The tests run in a second container, without internet and without rights. The project's own tests are put back first, so changing them does not help.
+4. The task is solved when every test passes. No model judges another one.
+
+There are 10 tasks in Python and 6 in JavaScript: 5 easy, 6 medium and 5 hard. Some add something, some describe a fault that has to be found, and the hard ones change several files. Each task is one file in [bench/tasks](../bench/tasks) with the text, the project, the hidden tests and a solution.
+
+`verify` proves that the tasks are fair: the tests must fail at the start and pass with the solution.
+
+```bash
+python bench/run.py verify
+```
+
+## Measure somebody
+
+You need Docker, as for the runner. Stop the runner first, so that two jobs do not use one sign-in at the same time.
+
+```bash
+python bench/run.py tool codex                        # a tool you added to the runner
+python bench/run.py model groq openai/gpt-oss-120b    # one model, with your key from .env
+python bench/run.py show                              # the scoreboard in the terminal
+```
+
+`model` knows `groq`, `mistral` and `openrouter`. It uses the variables `GROQ_API_KEY` (or `FALLBACK_PM_KEY`), `MISTRAL_API_KEY` and `OPENROUTER_API_KEY`. Each participant needs 16 jobs or requests from your quota. With a paid plan they cost money.
+
+- **A used-up limit, a lost sign-in or a broken connection is not a failure.** The measurement stops, and the same command goes on from there.
+- **A plan can be too small for a model.** Groq's free plan allows Qwen 3.8 27B only 1,000 answer tokens a minute, so most tasks cannot be asked. It is not on the board, because that says nothing about the model.
+- To measure again from the beginning, delete the participant's file in `bench/results` first.
+- When a test turns out to be wrong, correct it and run `python bench/run.py judge`. It judges the saved answers again and asks nobody.
+
+The results are in `bench/results` and belong to the repository. The web page only reads them.
+
+## What the numbers do not say
+
+- **16 tasks are few.** Everybody has one try, and the same participant can do a little better or worse the next time. A lead of one or two tasks can be luck.
+- **Tools and models do not have the same job.** A tool may look around, run code and correct itself. A model gives one answer. The page says who is what. In the real team, models also get a second try and a review.
+- The time includes the start of the container for tools, and the network. Waiting for a limit is not counted.
+- The tasks are small projects written for this purpose. Work in a large, old code base is different.
+- The tasks are public. A model that is trained on this repository later may know the solutions.

@@ -3,6 +3,7 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field, StringConstraints
 
+from bench import board as scoreboard
 from db.connection import get_connection
 from core import agents, context_manager, events, planner, plans, pm_llm, settings, team
 from core.git_agent import GitAgent, extract_owner_repo
@@ -416,6 +417,12 @@ async def toggle_easy_tasks(req: SwarmToggle):
     await settings.put("agents_easy", req.enabled)
     events.changed()
     return {"status": "success", "easy": req.enabled}
+
+
+@router.get("/scoreboard")
+def get_scoreboard():
+    """How the coding tools and models did on the same tasks. Saved results only: nothing is measured here."""
+    return scoreboard.overview()
 
 
 class ProjectContextUpdate(BaseModel):

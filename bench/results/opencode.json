@@ -1,0 +1,89 @@
+{
+ "label": "OpenCode",
+ "kind": "tool",
+ "model": "opencode/deepseek-v4.1-flash-free",
+ "version": "2.6.7",
+ "results": {
+  "01-slug": {
+   "solved": true,
+   "seconds": 24.9,
+   "why": ""
+  },
+  "02-cart": {
+   "solved": true,
+   "seconds": 12.6,
+   "why": ""
+  },
+  "03-duration": {
+   "solved": true,
+   "seconds": 14.2,
+   "why": ""
+  },
+  "04-pages": {
+   "solved": true,
+   "seconds": 12.1,
+   "why": ""
+  },
+  "05-ranking": {
+   "solved": true,
+   "seconds": 11.5,
+   "why": ""
+  },
+  "06-report": {
+   "solved": true,
+   "seconds": 29.4,
+   "why": ""
+  },
+  "07-cache": {
+   "solved": true,
+   "seconds": 27.6,
+   "why": ""
+  },
+  "08-retry": {
+   "solved": true,
+   "seconds": 28.3,
+   "why": ""
+  },
+  "09-events": {
+   "solved": true,
+   "seconds": 23.3,
+   "why": ""
+  },
+  "10-split": {
+   "solved": true,
+   "seconds": 20.3,
+   "why": ""
+  },
+  "11-slots": {
+   "solved": true,
+   "seconds": 24.4,
+   "why": ""
+  },
+  "12-stock": {
+   "solved": true,
+   "seconds": 28.0,
+   "why": ""
+  },
+  "13-formula": {
+   "solved": true,
+   "seconds": 44.7,
+   "why": ""
+  },
+  "14-router": {
+   "solved": true,
+   "seconds": 86.5,
+   "why": ""
+  },
+  "15-undo": {
+   "solved": true,
+   "seconds": 99.1,
+   "why": ""
+  },
+  "16-pipeline": {
+   "solved": true,
+   "seconds": 88.2,
+   "why": ""
+  }
+ },
+ "measured": "2026-12-26"
+}

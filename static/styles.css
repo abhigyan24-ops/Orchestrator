@@ -216,6 +216,31 @@ tbody tr { border-top: 1px solid var(--line); }
 meter { width: 6rem; vertical-align: middle; }
 .connect { max-width: 46rem; margin: 1.4rem 0; }
 
+/* Scoreboard */
+.scores { display: grid; gap: .6rem; }
+.scores > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem 1.5rem; padding: .9rem 1rem; background: var(--paper); border-radius: 8px; }
+.scores h3 { font-size: 1.15rem; overflow-wrap: anywhere; }
+.scores p { color: var(--soft); }
+.scores .total { grid-column: 2; }
+.scores .total b { font-size: 1.6rem; line-height: 1; color: var(--ink); }
+.scores p:not(.total), .scores dl { grid-column: 1 / -1; }
+.scores dl { display: flex; flex-wrap: wrap; gap: .4rem 2rem; margin: .4rem 0 0; }
+.scores dl div { display: flex; align-items: center; gap: .5rem; }
+.scores dt { font-weight: 600; }
+.scores dd { margin: 0; font-variant-numeric: tabular-nums; }
+.marks { display: flex; gap: 3px; }
+.marks i { width: .8rem; height: .8rem; border: 2px solid var(--good); border-radius: 2px; }
+.marks .yes { background: var(--good); }
+.results tbody th { min-width: 14rem; color: var(--ink); }
+.results th small { display: block; font-weight: 400; }
+.results td { white-space: nowrap; }
+.results td small { display: block; font-weight: 400; }
+.results .yes { color: var(--good); }
+.results .no { color: var(--bad); font-weight: 600; }
+.missed { margin: .4rem 0; padding: .6rem 1rem; background: var(--paper); border-radius: 6px; }
+.missed li { margin: .5rem 0; overflow-wrap: anywhere; }
+.measured { margin-top: 1.2rem; color: var(--soft); }
+
 /* Forms */
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; background: #17364d; }
 .login form { width: min(26rem, 100%); padding: 2rem; background: var(--desk); border-radius: 8px; }
@@ -243,6 +268,8 @@ textarea { resize: vertical; }
     .bay { min-height: 0; }
     .bay:nth-child(3) { order: -1; }
     .top nav { order: 3; gap: 0; }
+    .top nav a { padding-inline: .5rem; }
+    .results tbody th { min-width: 9rem; }
     .top h1 { margin-right: auto; }
     .gap { display: none; }
     .drawer { padding: 0 1rem 2rem; }

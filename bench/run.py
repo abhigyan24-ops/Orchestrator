@@ -1,0 +1,266 @@
+"""The scoreboard: the same tasks for every coding tool and model, judged by tests that they never see.
+
+    python bench/run.py verify                       check the tasks themselves with the solutions in this repository
+    python bench/run.py tool codex                   measure a tool of the runner (docs/RUNNER.md)
+    python bench/run.py model groq openai/gpt-oss-120b      measure one model through its API
+    python bench/run.py judge                        judge the saved answers again, without asking anybody
+    python bench/run.py show                         print the scoreboard
+
+A measurement that stops, for example at a limit, goes on where it stopped when the same command runs again.
+Needs Docker, like the runner. Results are in bench/results, one file for each participant. See docs/SCOREBOARD.md.
+"""
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from bench.board import LABELS, RESULTS, Task, all_tasks, overview  # noqa: E402
+from core.edits import WORKER_PROMPT, apply_changes, parse_changes  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("orchestrator_runner", HERE.parent / "runner" / "run.py")
+runner = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(runner)
+
+ANSWERS = HERE / "answers"            # stays on this computer, so that a changed test does not need new answers
+JUDGE = runner.Tool(name="judge", command="true", model="none")     # the container of the runner without any tool in it
+JUDGE_SECONDS = 90
+GROQ_TOKENS = 8000        # the free plan counts prompt and answer together, per minute
+API = {
+    "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY", "FALLBACK_PM_KEY")),
+    "mistral": ("https://api.mistral.ai/v1", ("MISTRAL_API_KEY",)),
+    "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
+}
+
+
+class NotMeasured(Exception):
+    """A limit, a sign-in or the network. It says nothing about how good somebody is, so it is not a result."""
+
+
+# ---- Judging ----
+
+def judge(task: Task, changes: dict) -> tuple[bool, str]:
+    """Do the hidden tests pass? The project's own tests are put back first, so changing them does not help."""
+    own_tests = {name: text for name, text in task.start.items() if name.startswith("tests/")}
+    files = task.start | changes | own_tests | {f"hidden/{name}": text for name, text in task.hidden.items()}
+    name = f"orchestrator-judge-{uuid.uuid4().hex[:12]}"
+    command = "node --test --test-timeout=20000 hidden/*.test.js" if task.language == "javascript" else \
+        f"python3 -m pytest -q --tb=short -p no:cacheprovider hidden {' '.join(own_tests)}"      # not the tests that the participant wrote
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for path, text in files.items():
+            if text is not None:
+                z.writestr(path, text)
+    folder = Path(tempfile.mkdtemp(prefix="orchestrator_judge_"))
+    try:
+        runner.unpack(buffer.getvalue(), folder)
+        done = runner.docker("run", "--rm", "--init", "--name", name, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                             "--pids-limit", "256", "--memory", "1g", "--cpus", "2", "-e", "PYTHONDONTWRITEBYTECODE=1", "-v", f"{folder}:/work:ro",
+                             runner.image(JUDGE), "sh", "-c", command, capture_output=True, timeout=JUDGE_SECONDS)
+        if done.returncode >= 125:
+            raise NotMeasured(f"The container for the tests did not start: {done.stderr[-300:]}")
+        return done.returncode == 0, done.stdout + done.stderr[-3000:]
+    except subprocess.TimeoutExpired:
+        runner.docker("kill", name, capture_output=True)
+        return False, "The tests did not end in time."
+    finally:
+        runner._remove(folder)
+
+
+def reason(output: str) -> str:
+    """One line for the page: which hidden tests failed."""
+    names = re.findall(r"^FAILED \S+?::(.+?)(?: - .*)?$|^not ok \d+ - (.+)$", output, re.M)
+    names = list(dict.fromkeys(a or b for a, b in names if not b.strip().endswith(".js")))
+    return f"Failed: {', '.join(names[:4])}{f' and {len(names) - 4} more' if len(names) > 4 else ''}"[:300] if names else "The tests could not run with this answer."
+
+
+# ---- Participants. Each returns the changed files, or says why there are none ----
+
+def with_tool(tool, task: Task) -> dict:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for path, text in task.start.items():
+            z.writestr(path, text)
+    result = runner.work_on(tool, task.prompt, buffer.getvalue())
+    if result.get("problem") in ("quota", "login"):
+        raise NotMeasured(f"{result['problem']}: {result['summary'][-400:]}")
+    if named := re.search(r"^model: (\S+)", result.get("summary", ""), re.M):
+        result["uses"] = named.group(1)       # Codex says which model it chose
+    return result
+
+
+def settings_of(name: str) -> str:
+    """From the environment or .env. Only the wanted variable is looked at."""
+    if os.environ.get(name):
+        return os.environ[name]
+    file = HERE.parent / ".env"
+    found = re.search(rf"^{name}=(.*)$", file.read_text(encoding="utf-8"), re.M) if file.exists() else None
+    return found.group(1).strip().strip("'\"") if found else ""
+
+
+def with_model(provider: str, model: str, task: Task) -> dict:
+    """One request with the same instructions that the developers of the orchestrator get, and no second try."""
+    address, names = API[provider]
+    key = next((k for k in map(settings_of, names) if k), "")
+    if not key:
+        raise NotMeasured(f"There is no key for {provider}. Set {names[0]}.")
+    files = "\n\n".join(f"=== {path} ===\n{text}" for path, text in task.start.items())
+    body = {"model": model, "messages": [{"role": "system", "content": WORKER_PROMPT}, {"role": "user", "content": f"{task.prompt}\n\nFiles:\n{files}"}]}
+    if provider == "groq":
+        # The same room for an answer as in core/pm_llm.py. Groq's own default is smaller and cuts long answers off.
+        body["max_tokens"] = GROQ_TOKENS - sum(len(m["content"]) for m in body["messages"]) * 2 // 7 - 300
+    for _ in range(12):
+        request = urllib.request.Request(f"{address}/chat/completions", json.dumps(body).encode(), {
+            "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "orchestrator-bench"})
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                choice = json.loads(response.read())["choices"][0]
+            break
+        except urllib.error.HTTPError as e:
+            text = e.read()[:400].decode(errors="replace")
+            if "tool_use_failed" in text:      # the model tried to call a tool that does not exist, instead of answering
+                return {"problem": "unusable", "summary": "It called a tool that does not exist.", "seconds": time.monotonic() - started}
+            wait = float(e.headers.get("retry-after") or 30)
+            if e.code not in (429, 500, 502, 503) or wait > 120 or "too large" in text:      # waiting does not make a request smaller
+                raise NotMeasured(f"{provider} answered with {e.code}: {text}")
+            time.sleep(wait + 1)       # a limit per minute. The wait does not count as working time
+        except OSError as e:
+            raise NotMeasured(f"{provider} cannot be reached: {e}")
+    else:
+        raise NotMeasured(f"{provider} is busy: {text}")
+    seconds, reply = time.monotonic() - started, choice["message"].get("content") or ""
+    folder = Path(tempfile.mkdtemp(prefix="orchestrator_answer_"))
+    try:
+        for path, text in task.start.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text, encoding="utf-8", newline="\n")
+        return {"files": apply_changes(str(folder), parse_changes(reply), set(task.start), dict(task.start)), "seconds": seconds, "summary": reply}
+    except ValueError as e:
+        return {"problem": "unusable", "summary": f"{e}", "seconds": seconds, "reply": reply}
+    finally:
+        runner._remove(folder)
+
+
+# ---- Measuring ----
+
+def load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save(path: Path, data: dict) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def note(task: Task, answer: dict) -> dict:
+    if "files" in answer:
+        solved, output = judge(task, answer["files"])
+        why = "" if solved else reason(output)
+    else:
+        solved, why = False, {"timeout": "Took too long.", "unusable": f"Unusable answer: {answer['summary'][:200]}"}.get(answer["problem"], "Ended without a change.")
+    return {"solved": solved, "seconds": round(answer["seconds"], 1), "why": why}
+
+
+def measure(name: str, facts: dict, ask) -> None:
+    if not runner.is_built(JUDGE):
+        runner.build(JUDGE)
+    path, answers = RESULTS / f"{name}.json", ANSWERS / f"{name}.json"
+    record, saved = load(path) or facts | {"results": {}}, load(answers)
+    for task in all_tasks():
+        if task.name in record["results"]:
+            continue
+        started = time.monotonic()
+        try:
+            answer = ask(task)
+            answer.setdefault("seconds", time.monotonic() - started)
+            result = note(task, answer)
+        except NotMeasured as e:
+            sys.exit(f"{name}: stopped before {task.name}. {e}\nRun the same command again to go on.")
+        record["results"][task.name] = result
+        record["model"] = record["model"] or answer.get("uses", "")
+        saved[task.name] = answer
+        save(answers, saved)
+        save(path, record | {"measured": time.strftime("%Y-%m-%d")})
+        runner.say(f"{name}: {task.name} {'solved' if result['solved'] else 'NOT solved'} in {result['seconds']} s. {result['why']}")
+
+
+def verify() -> bool:
+    """A task is fair only when its tests fail at the start and pass with a solution."""
+    if not runner.is_built(JUDGE):
+        runner.build(JUDGE)
+
+    def check(task):
+        before, after = judge(task, {}), judge(task, task.solution)
+        return task, not before[0] and after[0], "The tests pass without any change." if before[0] else after[1]
+
+    fine = True
+    with ThreadPoolExecutor(3) as pool:
+        for task, ok, output in pool.map(check, all_tasks()):
+            fine = fine and ok
+            print(f"{'ok ' if ok else 'BAD'} {task.name}" + ("" if ok else f"\n{output}"), flush=True)
+    return fine
+
+
+def judge_again() -> None:
+    tasks = {task.name: task for task in all_tasks()}
+    for path in sorted(ANSWERS.glob("*.json")):
+        record = load(RESULTS / path.name)
+        for name, answer in load(path).items():
+            new = note(tasks[name], answer)
+            if new != record["results"].get(name):
+                print(f"{path.stem}: {name} is now {'solved' if new['solved'] else 'not solved'}. {new['why']}")
+            record["results"][name] = new
+        save(RESULTS / path.name, record)
+
+
+def show() -> None:
+    board = overview()
+    for row in board["rows"]:
+        levels = []
+        for level in ("easy", "medium", "hard"):
+            mine = [row["results"][t["name"]]["solved"] for t in board["tasks"] if t["level"] == level and t["name"] in row["results"]]
+            levels.append(f"{level} {sum(mine)}/{len(mine)}")
+        print(f"{row['label']:28} {row['solved']:2} of {len(row['results']):2}   {', '.join(levels)}   usually {row['seconds']:.0f} s")
+
+
+def main(args: list[str]) -> None:
+    command, rest = args[0] if args else "", args[1:]
+    if command == "verify" and not rest:
+        sys.exit(0 if verify() else 1)
+    elif command == "tool" and len(rest) == 1:
+        tool = runner.one_of(runner.chosen_tools(), rest[0])
+        if not runner.is_built(tool):
+            runner.build(tool)
+        measure(tool.name, {"label": LABELS.get(tool.name, tool.name), "kind": "tool", "model": tool.model if tool.chosen or tool.name == "opencode" else "", "version": tool.package.rpartition("@")[2] if "@" in tool.package else ""},
+                lambda task: with_tool(tool, task))
+    elif command == "model" and len(rest) == 2 and rest[0] in API:
+        provider, model = rest
+        measure(re.sub(r"[^a-z0-9.-]+", "-", f"{provider}-{model}".lower()), {"label": model, "kind": "model", "model": f"{provider}/{model}", "version": ""},
+                lambda task: with_model(provider, model, task))
+    elif command == "judge" and not rest:
+        judge_again()
+    elif command == "show" and not rest:
+        show()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        print("\nStopped.")
