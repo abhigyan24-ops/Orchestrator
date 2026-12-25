@@ -17,6 +17,7 @@ import pytest_asyncio
 from core import agents, events, swarm, task_manager
 from core.models import TaskStatus
 from runner import run as runner
+from tests.local_github import LocalGitHub
 from tests.test_run import BAD, FIX, GOOD, NO, YES, bench  # noqa: F401
 import tools as runner_tools
 
@@ -84,6 +85,7 @@ async def test_a_tool_writes_and_the_server_tests_reviews_and_merges(bench, comp
     assert not any(n.startswith(".git/") for n in computer.copies[0])
     assert dict(bench.models.options)["reviewer"]["avoid_family"] == "deepseek"
     assert "opencode on Laptop started to work" in await story(task)
+    assert "with opencode (opencode/deepseek-9)" in LocalGitHub.pulls[1]["body"] and "Laptop" not in LocalGitHub.pulls[1]["body"]
     async with db_pool.acquire() as c:
         assert await c.fetchrow("SELECT provider, model, outcome FROM llm_calls") == ("opencode", "opencode/deepseek-9", "passed")
     assert not agents._jobs
@@ -234,6 +236,8 @@ def test_the_runner_sends_back_only_what_changed(tool):
 
 @pytest.mark.parametrize("script,problem", [
     ("raise SystemExit('Error 429: too many requests')", "quota"), ("raise SystemExit('You are not logged in')", "login"),
+    ("raise SystemExit('Not logged in. Run `codex login` or set CODEX_API_KEY.')", "login"), ("raise SystemExit('Not logged in · Please run /login')", "login"),
+    ("raise SystemExit('Error: No authentication information found.')", "login"), ("raise SystemExit('Error: Authentication required. Please run')", "login"),
     ("raise SystemExit('boom')", "failed"), ("print('Rate limit reached')", "quota"), ("print('All good already')", "failed"),
 ])
 def test_the_runner_knows_why_a_tool_failed(tool, script, problem):
@@ -264,7 +268,7 @@ def test_the_container_gets_no_rights_and_no_other_folder(tmp_path):
     line = runner.container(tool, "job", tmp_path / "work", tmp_path / "task.md")
     assert [line[i + 1] for i, x in enumerate(line) if x == "-v"] == [f"{tmp_path / 'work'}:/work", f"{tmp_path / 'task.md'}:/task.md:ro", "orchestrator-mine:/home/node/keep:ro"]
     assert "ALL" in line and "no-new-privileges" in line and "--privileged" not in line and "X_KEY" in line
-    assert line[-1].endswith('x -m glm-9 "$(cat "$TASK")"')
+    assert '\nx -m glm-9 "$(cat "$TASK")"\n' in line[-1]
 
 
 @pytest.mark.parametrize("settings,words", [
@@ -274,6 +278,48 @@ def test_the_container_gets_no_rights_and_no_other_folder(tmp_path):
 def test_mistakes_in_the_settings_are_named(settings, words):
     with pytest.raises(ValueError, match=words):
         runner_tools.configured(settings)
+
+
+def test_a_model_is_named_only_when_the_settings_choose_one():
+    plain, chosen = (runner_tools.configured({"codex": c})["codex"] for c in ({}, {"model": "gpt-9"}))
+    assert "--model" not in plain.line() and "--model gpt-9 " in chosen.line()
+
+
+def test_no_key_of_this_computer_is_handed_to_a_tool_unasked(tmp_path):
+    for tool in runner_tools.configured({name: {} for name in runner_tools.BUILT_IN}).values():
+        line = runner.container(tool, "job", tmp_path, tmp_path)
+        passed = [line[i + 1] for i, x in enumerate(line) if x == "-e"]
+        assert all("=" in x and "KEY=" not in x and "TOKEN" not in x for x in passed), tool.name
+
+
+def test_only_the_sign_in_itself_is_kept_and_only_when_a_tool_renews_it():
+    codex, opencode = runner_tools.BUILT_IN["codex"], runner_tools.BUILT_IN["opencode"]
+    assert runner.job_script(codex).count("/home/node/keep/0.new") == 2 and "keep/0.new" not in runner.job_script(opencode)
+    assert runner._kept(codex)[1] == "orchestrator-codex:/home/node/keep"
+
+
+def test_setup_explains_a_key_in_the_wrong_place(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(runner, "SETTINGS", tmp_path / "s.json")
+    given, keys = iter(["run_abc", "https://run_abc", "example.org", "https://x.example.org/#keys"]), iter(["https://x.example.org", "run_abc"])
+    monkeypatch.setattr("builtins.input", lambda _: next(given))
+    monkeypatch.setattr(runner.getpass, "getpass", lambda _: next(keys))
+    runner.setup()
+    assert runner.load() == {"tools": {"opencode": {}}, "server": "https://x.example.org", "key": "run_abc"}
+    out = capsys.readouterr().out
+    assert out.count("That is the key") == 2 and "That is not a key" in out
+
+
+def test_tools_are_added_and_removed(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "SETTINGS", tmp_path / "s.json")
+    calls = []
+    monkeypatch.setattr(runner, "docker", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0))
+    runner.save({"server": "x", "key": "y", "tools": {"opencode": {}}})
+    runner.main(["add", "codex"])
+    assert list(runner.load()["tools"]) == ["opencode", "codex"] and calls[0][0] == "build"
+    runner.main(["remove", "codex"])
+    assert list(runner.load()["tools"]) == ["opencode"] and ("volume", "rm", "orchestrator-codex") in calls
+    with pytest.raises(SystemExit):
+        runner.main(["add", "unknown"])
 
 
 async def test_the_real_program_talks_to_the_real_server(bench, db_pool, monkeypatch, tool):

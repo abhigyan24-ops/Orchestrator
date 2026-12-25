@@ -2,7 +2,9 @@
 
     python runner/run.py setup              connect this computer
     python runner/run.py build              build the containers, needed once and after a change of the settings
-    python runner/run.py login opencode     sign in to a tool, if it needs that
+    python runner/run.py tools              list the coding tools
+    python runner/run.py add codex          add one of them, or take it away with: remove codex
+    python runner/run.py login codex        sign in to a tool, if it needs that
     python runner/run.py check              see whether everything is ready
     python runner/run.py try opencode FOLDER "what to do"      one task on a copy of a folder, without the server
     python runner/run.py                    work, until Ctrl + C
@@ -32,7 +34,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tools import Tool, configured, what_went_wrong  # noqa: E402
+from tools import BUILT_IN, Tool, configured, what_went_wrong  # noqa: E402
 
 SETTINGS = Path(os.environ.get("ORCHESTRATOR_RUNNER_SETTINGS") or Path.home() / ".orchestrator-runner.json")
 JOB_SECONDS = 10 * 60
@@ -65,15 +67,29 @@ def load() -> dict:
     return json.loads(SETTINGS.read_text(encoding="utf-8"))
 
 
-def setup() -> None:
-    old = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
-    print("Open the Keys page of your orchestrator and choose 'Connect a computer'. It shows a key.")
-    server = input(f"Address of the orchestrator [{old.get('server', 'https://...')}]: ").strip().rstrip("/") or old.get("server", "")
-    if not re.match(r"^(https://|http://(localhost|127\.0\.0\.1)(:|$))", server):
-        sys.exit("The address has to start with https://, because the key is sent to it.")
-    key = getpass.getpass("Key (it stays invisible while you paste it): ").strip() or old.get("key", "")
-    SETTINGS.write_text(json.dumps({"server": server, "key": key, "tools": old.get("tools", {"opencode": {}})}, indent=2), encoding="utf-8")
+def save(settings: dict) -> None:
+    SETTINGS.write_text(json.dumps(settings, indent=2), encoding="utf-8")
     SETTINGS.chmod(0o600)
+
+
+def setup() -> None:
+    old = load() if SETTINGS.exists() else {}
+    print("Open the Keys page of your orchestrator and choose 'Connect a computer'. It shows an address and a key.")
+    while True:
+        server = input(f"1. The address of the web page [{old.get('server', 'https://...')}]: ").strip().strip("'\"")
+        server = "https://" + "/".join(server.split("/")[2:3]) if server.startswith("https://") else server.rstrip("/") or old.get("server", "")
+        if server.removeprefix("https://").startswith("run_"):
+            print("   That is the key. It comes next. First the address, which starts with https://")
+        elif re.match(r"^(https://[^/]|http://(localhost|127\.0\.0\.1)(:|$))", server):
+            break
+        else:
+            print("   The address has to start with https://, because the key is sent to it.")
+    while True:
+        key = getpass.getpass("2. The key. Paste it and press Enter. Nothing appears while you do that: ").strip() or old.get("key", "")
+        if key.startswith("run_"):
+            break
+        print("   That is not a key. It starts with run_")
+    save({"tools": {"opencode": {}}} | old | {"server": server, "key": key})
     print(f"Saved in {SETTINGS}. Next: python runner/run.py build")
 
 
@@ -157,7 +173,7 @@ def docker(*args, **options) -> subprocess.CompletedProcess:
 
 
 def image(tool: Tool) -> str:
-    recipe = (Path(__file__).parent / "Dockerfile").read_text(encoding="utf-8") + tool.package
+    recipe = (Path(__file__).parent / "Dockerfile").read_text(encoding="utf-8") + tool.package + tool.install
     return f"orchestrator-{tool.name}:{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
 
 
@@ -167,7 +183,7 @@ def is_built(tool: Tool) -> bool:
 
 def build(tool: Tool) -> None:
     say(f"Building the container for {tool.name}")
-    if docker("build", "--build-arg", f"TOOL_PACKAGE={tool.package}", "-t", image(tool), str(Path(__file__).parent)).returncode:
+    if docker("build", "--build-arg", f"TOOL_PACKAGE={tool.package}", "--build-arg", f"TOOL_INSTALL={tool.install}", "-t", image(tool), str(Path(__file__).parent)).returncode:
         sys.exit(f"The container for {tool.name} could not be built.")
 
 
@@ -179,17 +195,31 @@ def _kept(tool: Tool, rights: str = "") -> list[str]:
     return ["-v", f"orchestrator-{tool.name}:{KEEP}{rights}"] if tool.keep else []
 
 
-def _sign_in(tool: Tool, own: bool) -> str:
-    """Shell commands that put the sign-in where the tool looks for it.
+def _sign_in(tool: Tool) -> str:
+    """Shell commands that put the sign-in where the tool looks for it. A job works with a copy of these files only."""
+    return "".join(f"mkdir -p {shlex.quote(posixpath.dirname(path))}; if [ -f {KEEP}/{n} ]; then cp {KEEP}/{n} {shlex.quote(path)}; fi; "
+                   for n, path in enumerate(tool.keep))
 
-    A job works with a copy. What it does there is gone afterwards, so no repository can leave something for the next job.
-    """
-    steps = ""
-    for n, path in enumerate(tool.keep):
-        saved, target = f"{KEEP}/{n}", shlex.quote(path)
-        steps += f"mkdir -p {shlex.quote(posixpath.dirname(path))}; "
-        steps += f"mkdir -p {saved}; ln -s {saved} {target}; " if own else f"if [ -d {saved} ]; then cp -R {saved} {target}; fi; "
-    return steps
+
+def _save_sign_in(tool: Tool) -> str:
+    """The other way round, for these files and no others, so that a repository cannot leave anything else for the next job."""
+    return "".join(f"if [ -f {shlex.quote(path)} ]; then cp {shlex.quote(path)} {KEEP}/{n}.new && mv {KEEP}/{n}.new {KEEP}/{n}; fi; "
+                   for n, path in enumerate(tool.keep))
+
+
+def job_script(tool: Tool) -> str:
+    return f"{_sign_in(tool)}{START}(\n{tool.line()}\n)\ncode=$?; {_save_sign_in(tool) if tool.renews else ''}exit $code"
+
+
+def login(tool: Tool) -> None:
+    """The tool's own sign-in, in the terminal of this person. The runner never sees a password or a token."""
+    if tool.note:
+        print(tool.note)
+    script = f"{_sign_in(tool)}{tool.login}\n{_save_sign_in(tool)}ls {KEEP}/0 >/dev/null 2>&1"
+    done = docker("run", "--rm", "-it", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", *_kept(tool), image(tool), "sh", "-c", script)
+    if done.returncode:
+        sys.exit(f"\n{tool.name} saved no sign-in, so it is not ready yet.")
+    print(f"\nThe sign-in of {tool.name} is saved. Try it with: python runner/run.py try {tool.name} FOLDER \"what to do\"")
 
 
 def container(tool: Tool, name: str, work: Path, task: Path) -> list[str]:
@@ -197,11 +227,11 @@ def container(tool: Tool, name: str, work: Path, task: Path) -> list[str]:
     return [
         "docker", "run", "--rm", "--init", "--name", name,
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "3g", "--cpus", "2",
-        "-v", f"{work}:/work", "-v", f"{task}:/task.md:ro", *_kept(tool, ":ro"),
+        "-v", f"{work}:/work", "-v", f"{task}:/task.md:ro", *_kept(tool, "" if tool.renews else ":ro"),
         "-e", "TASK=/task.md", "-e", "CI=true",
         "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*",
         *[x for variable in tool.env for x in ("-e", variable)],      # only the name, so the value is not visible in the list of processes
-        image(tool), "sh", "-c", _sign_in(tool, own=False) + START + tool.command.replace("{model}", tool.model),
+        image(tool), "sh", "-c", job_script(tool),
     ]
 
 
@@ -327,9 +357,9 @@ def do_job(server: Server, tool: Tool, job: dict) -> None:
 
 
 def try_once(name: str, folder: str, prompt: str) -> None:
-    tool = ready_tools({"tools": {name: {}} if not SETTINGS.exists() else load().get("tools", {}) | {name: load().get("tools", {}).get(name, {})}}).get(name)
-    if not tool:
-        sys.exit(1)
+    tool = one_of(chosen_tools(), name)
+    if not is_built(tool):
+        build(tool)
     buffer, root = io.BytesIO(), Path(folder).resolve()
     with zipfile.ZipFile(buffer, "w") as z:
         for path in _hashes(root):
@@ -339,30 +369,74 @@ def try_once(name: str, folder: str, prompt: str) -> None:
     print(json.dumps(result | {"seconds": round(time.monotonic() - started)}, indent=2, ensure_ascii=False))
 
 
+def chosen_tools() -> dict[str, Tool]:
+    return configured((load() if SETTINGS.exists() else {}).get("tools") or {"opencode": {}})
+
+
+def one_of(tools: dict[str, Tool], name: str) -> Tool:
+    if name not in tools:
+        sys.exit(f"{name} is not one of: {', '.join(tools)}. Add it with: python runner/run.py add {name}")
+    return tools[name]
+
+
+def show_tools() -> None:
+    mine = chosen_tools()
+    for name, tool in (BUILT_IN | mine).items():
+        state = "not added" if name not in mine else "ready to start" if is_built(tool) else "needs: python runner/run.py build"
+        print(f"{name:10} {state:18} {tool.note}")
+
+
+def add(name: str) -> None:
+    settings = load()
+    if name not in BUILT_IN and name not in settings["tools"]:
+        sys.exit(f"{name} is not built in. There are: {', '.join(BUILT_IN)}. docs/RUNNER.md shows how to describe another one.")
+    settings["tools"].setdefault(name, {})
+    tool = configured(settings["tools"])[name]
+    print(tool.note)
+    build(tool)
+    save(settings)
+    print(f"{name} is added." + (f" Next, sign in: python runner/run.py login {name}" if tool.login and name != "opencode" else ""))
+    print("A runner that is already working has to be started again to use it.")
+
+
+def remove(name: str) -> None:
+    """The settings, the container and the saved sign-in."""
+    settings = load()
+    tool = one_of(configured(settings["tools"]), name)
+    del settings["tools"][name]
+    save(settings)
+    docker("image", "rm", image(tool), capture_output=True)
+    docker("volume", "rm", f"orchestrator-{tool.name}", capture_output=True)
+    print(f"{name} is removed, together with its sign-in.")
+
+
 def main(args: list[str]) -> None:
-    command = args[0] if args else "start"
-    if command == "setup":
+    command, rest = args[0] if args else "start", args[1:]
+    if command == "setup" and not rest:
         setup()
-    elif command in ("build", "login"):
-        tools = configured((load() if SETTINGS.exists() else {}).get("tools") or {"opencode": {}})
-        if args[1:] and args[1] not in tools:
-            sys.exit(f"{args[1]} is not in your settings. There are: {', '.join(tools)}")
-        if command == "build":
-            for tool in [tools[args[1]]] if args[1:] else tools.values():
-                build(tool)
-        elif not args[1:] or not tools[args[1]].login:
-            sys.exit("Name a tool that has a sign-in, for example: python runner/run.py login opencode")
-        else:
-            tool = tools[args[1]]
-            sys.exit(docker("run", "--rm", "-it", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", *_kept(tool), image(tool), "sh", "-c", _sign_in(tool, own=True) + tool.login).returncode)
-    elif command == "check":
+    elif command == "tools" and not rest:
+        show_tools()
+    elif command in ("add", "remove") and len(rest) == 1:
+        (add if command == "add" else remove)(rest[0])
+    elif command == "build" and len(rest) <= 1:
+        tools = chosen_tools()
+        for tool in [one_of(tools, rest[0])] if rest else tools.values():
+            build(tool)
+    elif command == "login" and len(rest) == 1:
+        tool = one_of(chosen_tools(), rest[0])
+        if not tool.login:
+            sys.exit(f"{tool.name} has no sign-in.")
+        if not is_built(tool):
+            build(tool)
+        login(tool)
+    elif command == "check" and not rest:
         settings = load()
         tools = ready_tools(settings)
         Server(settings["server"], settings["key"]).ask("/next", {"tools": {}}, timeout=40)
         say(f"The server knows this computer. Ready: {', '.join(tools) or 'no tool'}.")
-    elif command == "try" and len(args) == 4:
-        try_once(*args[1:])
-    elif command == "start":
+    elif command == "try" and len(rest) == 3:
+        try_once(*rest)
+    elif command == "start" and not rest:
         start()
     else:
         sys.exit(__doc__)

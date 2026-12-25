@@ -13,7 +13,7 @@ You need Python 3.10 or newer, Docker, and a copy of this project.
 
 ```
 python runner/run.py setup     # asks for the address of the web app and for the key
-python runner/run.py build     # builds the container, about 660 MB for OpenCode
+python runner/run.py build     # builds the container, about 2 GB for OpenCode
 python runner/run.py check     # is everything ready?
 python runner/run.py           # work, until Ctrl + C
 ```
@@ -53,8 +53,42 @@ own sign-in, somewhere. Use it for repositories you trust.
 
 ## Other tools
 
+```
+python runner/run.py tools           # what there is
+python runner/run.py add codex       # builds its container, 1 to 2 GB
+python runner/run.py login codex     # its own sign-in, in your terminal
+python runner/run.py                 # start the runner again, so that it uses the new tool
+```
+
+| Tool | Name | What it uses |
+| --- | --- | --- |
+| OpenCode | `opencode` | free models without an account |
+| Codex | `codex` | the limits of your ChatGPT plan |
+| Claude Code | `claude` | the limits of your Claude plan |
+| GitHub Copilot | `copilot` | the requests of your Copilot plan |
+| Kiro | `kiro` | the credits of your Kiro plan |
+| Cursor | `cursor` | the limits of your Cursor plan |
+
+The first usable tool in the settings file gets the job. If its change fails, the next one gets the second turn.
+
+**State of testing.** OpenCode has done real tasks. The other five install, start in the container and report correctly that nobody is
+signed in. Their work with an account has not been tested yet, so begin with `try` on a practice folder.
+
+**Accounts and money.** Sign in only with your own account, and use it only for your own tasks. OpenAI recommends API keys for
+automation, and advises against using a ChatGPT sign-in for public repositories. Plans have limits, and if you have allowed
+extra paid usage in an account, a tool can use it. API keys on your computer are never handed to a tool unless you name the
+variable in `env`, because each use of a key can cost money. Terms change, so read those of a tool before you add it.
+
+**Your sign-in** stays in a Docker volume on your computer, one per tool. The orchestrator never gets it. A job sees the sign-in
+of its own tool, because the tool needs it. `python runner/run.py remove codex` deletes it.
+
+Antigravity has a command line as well (`agy -p`), and its terms allow this use, but it is not built in, because its installer
+could not be tested. It can be described like any other tool.
+
+### A tool of your own
+
 The runner knows a tool only by its description, so a new one needs no change in the program. Add it to
-`.orchestrator-runner.json` in your home folder, then run `build` again:
+`.orchestrator-runner.json` in your home folder, then run `build`:
 
 ```json
 {
@@ -66,7 +100,7 @@ The runner knows a tool only by its description, so a new one needs no change in
       "command": "mytool --yes --model {model} \"$(cat \"$TASK\")\"",
       "model": "vendor/model-name",
       "login": "mytool login",
-      "keep": ["/home/node/.mytool"],
+      "keep": ["/home/node/.mytool/auth.json"],
       "env": ["MYTOOL_API_KEY"]
     }
   }
@@ -75,13 +109,14 @@ The runner knows a tool only by its description, so a new one needs no change in
 
 | Setting | Meaning |
 | --- | --- |
-| `package` | what `npm install -g` installs, with a fixed version. `none` when the container needs nothing more |
+| `package` | what `npm install -g` installs, with a fixed version |
+| `install` | or a command that installs the tool, such as the installer of its maker |
 | `command` | runs in the folder with the code, and must not ask anything. The task is in the file `$TASK` |
 | `model` | the model it uses, so that another family can review the work |
-| `login`, `keep` | how you sign in with `python runner/run.py login mytool`, and the folders where the tool stores that |
+| `login`, `keep` | how you sign in with `python runner/run.py login mytool`, and the files where the tool stores that |
+| `renews` | `true` when the tool renews its sign-in while it works |
 | `env` | names of variables on your computer that the tool may see, such as an API key |
 | `quota_words` | words in its output that mean "used up", if the usual ones do not fit |
 
-A tool has to have a command line that works without a person. Editors without one, such as Cursor's window, can use the
-board through MCP instead (see the README). Some subscriptions do not allow automated use or count it separately, so check the
-terms of a tool before you add it. Only OpenCode is built in and tested so far.
+A tool has to have a command line that works without a person. Editors without one can use the
+board through MCP instead (see the README).

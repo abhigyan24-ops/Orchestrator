@@ -71,7 +71,7 @@ This lets the whole team work on a small practice repository on your computer. W
 
 ### Coding tools on your computer
 
-OpenCode, and any other coding tool with a command line, can write code for the team while your computer is on. Each job runs in
+OpenCode, Codex, Claude Code, GitHub Copilot, Kiro, Cursor, and any other coding tool with a command line, can write code for the team while your computer is on. Each job runs in
 a locked Docker container, and the change goes through the same tests and review as any other.
 See [docs/RUNNER.md](docs/RUNNER.md).
 

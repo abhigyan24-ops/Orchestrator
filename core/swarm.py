@@ -89,6 +89,7 @@ class Run:
         self.before: dict[str, Optional[str]] = {}      # original text of every file that was changed
         self.after: dict[str, Optional[str]] = {}
         self.pr: Optional[tuple[int, str]] = None
+        self.writer = ""                                # who wrote the last change, for the pull request
 
     async def step(self, kind: str, message: str, detail: str = ""):
         await keep_claim(self.task.id, self.claim)
@@ -166,7 +167,7 @@ class Run:
         await self.git.push_branch(branch)
         self.pr = await self.git.create_pull_request(
             branch_name=branch, title=f"{t.title} (task #{t.id})",
-            body=f"Written by the Orchestrator swarm. {diff_note}\n\n**Task**\n{t.brief or t.description or t.title}"
+            body=f"Written by the Orchestrator swarm{self.writer and ', with ' + self.writer}. {diff_note}\n\n**Task**\n{t.brief or t.description or t.title}"
                  + (f"\n\n**Acceptance criteria**\n{t.acceptance_criteria}" if t.acceptance_criteria else ""),
         )
         await self.step("pr", f"Pull request #{self.pr[0]}", self.pr[1])
@@ -297,6 +298,7 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
         files = list(dict.fromkeys(files + [p for p, text in run.after.items() if text is not None]))
         run.shown |= {p for p, text in run.after.items() if text is not None}
         diff = make_diff(run.before, run.after)
+        run.writer = f"{answer.tool} ({writer.name})" if answer else writer.id     # not the computer: a pull request can be public
         await run.step("code", f"{who} changed {len(changes)} file{'s' if len(changes) != 1 else ''}", diff)
         await update_task_status(task_id, TaskStatus.IN_PROGRESS, worker_provider=writer.id, claim=claim)
         if specialist != "docs" and not any(is_test_file(p) for p in run.after):
