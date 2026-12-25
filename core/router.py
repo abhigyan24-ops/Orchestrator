@@ -345,6 +345,8 @@ class Router:
 
 def usable_local_model(m: dict) -> bool:
     """Big enough to follow instructions, small enough for a home computer (LOCAL_MODEL_MAX_GB)."""
+    if re.search(r"-r1|qwq|thinking", m["name"].lower()):
+        return False    # they think for minutes per answer on a home graphics card, and cannot be told not to
     size = (m.get("size") or 0) / 1e9
     return 1.8 <= size <= float(os.environ.get("LOCAL_MODEL_MAX_GB", "6")) and not NOT_FOR_CODE.search(m["name"])
 

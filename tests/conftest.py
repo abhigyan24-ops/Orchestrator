@@ -47,3 +47,11 @@ async def db_conn(db_pool: asyncpg.Pool) -> AsyncGenerator[asyncpg.Connection, N
             yield conn
         finally:
             await tr.rollback()
+
+
+@pytest.fixture(autouse=True)
+def no_real_providers(monkeypatch):
+    """Tests never reach a real provider or channel, whatever is in .env or the environment."""
+    monkeypatch.setenv("LLM_PROVIDERS", "none")
+    for name in ("DISCORD_WEBHOOK_URL", "TELEGRAM_BOT_TOKEN"):
+        monkeypatch.setenv(name, "")

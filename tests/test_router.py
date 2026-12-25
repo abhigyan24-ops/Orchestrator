@@ -159,5 +159,5 @@ def test_every_task_finds_a_specialist():
 
 
 def test_local_models_that_can_write_code():
-    installed = [("qwen2.5-coder:7b", 4.7), ("llama3.1:latest", 4.9), ("llama3.2:1b", 1.3), ("moondream:latest", 1.9), ("big:70b", 40), ("nomic-embed-text", 2)]
+    installed = [("qwen2.5-coder:7b", 4.7), ("llama3.1:latest", 4.9), ("llama3.2:1b", 1.3), ("moondream:latest", 1.9), ("big:70b", 40), ("deepseek-r1:8b", 5.2), ("nomic-embed-text", 2)]
     assert [n for n, gb in installed if router_module.usable_local_model({"name": n, "size": gb * 1e9})] == ["qwen2.5-coder:7b", "llama3.1:latest"]
