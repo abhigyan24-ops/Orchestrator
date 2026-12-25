@@ -215,7 +215,9 @@ def login(tool: Tool) -> None:
     """The tool's own sign-in, in the terminal of this person. The runner never sees a password or a token."""
     if tool.note:
         print(tool.note)
-    script = f"{_sign_in(tool)}{tool.login}\n{_save_sign_in(tool)}ls {KEEP}/0 >/dev/null 2>&1"
+    # A new sign-in starts from nothing. Codex cancels the one it finds, even if the new one is never finished.
+    folders = "".join(f"mkdir -p {shlex.quote(posixpath.dirname(path))}; " for path in tool.keep)
+    script = f"{folders}{tool.login}\n{_save_sign_in(tool)}" + " || ".join(f"[ -f {shlex.quote(path)} ]" for path in tool.keep)
     done = docker("run", "--rm", "-it", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", *_kept(tool), image(tool), "sh", "-c", script)
     if done.returncode:
         sys.exit(f"\n{tool.name} saved no sign-in, so it is not ready yet.")

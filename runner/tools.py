@@ -44,7 +44,7 @@ BUILT_IN = {t.name: t for t in (
     ),
     Tool(
         name="codex", package="@openai/codex@0.180.0",
-        command='codex exec --skip-git-repo-check --ephemeral --color never --sandbox danger-full-access {model_option} "$(cat "$TASK")"',
+        command='codex exec --skip-git-repo-check --ephemeral --color never --sandbox danger-full-access --config approval_policy=never {model_option} "$(cat "$TASK")"',
         model="openai/gpt", model_option="--model",
         login="codex login --device-auth", keep=("/home/node/.codex/auth.json",), renews=True,
         note="Uses the limits of your ChatGPT plan. OpenAI recommends an API key for automation, and advises against a ChatGPT "

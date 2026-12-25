@@ -298,6 +298,14 @@ def test_only_the_sign_in_itself_is_kept_and_only_when_a_tool_renews_it():
     assert runner._kept(codex)[1] == "orchestrator-codex:/home/node/keep"
 
 
+def test_a_new_sign_in_does_not_touch_the_old_one(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "docker", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0))
+    runner.login(runner_tools.BUILT_IN["codex"])
+    script = calls[0][-1]
+    assert "cp /home/node/keep/0" not in script and script.index("codex login") < script.index("keep/0.new")
+
+
 def test_setup_explains_a_key_in_the_wrong_place(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(runner, "SETTINGS", tmp_path / "s.json")
     given, keys = iter(["run_abc", "https://run_abc", "example.org", "https://x.example.org/#keys"]), iter(["https://x.example.org", "run_abc"])
