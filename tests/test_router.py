@@ -59,6 +59,8 @@ def test_only_free_text_models_are_used():
     assert parse_model_list("openrouter", data) == [Model("openrouter", "a/glm-5:free", 9)]
     gemini = {"models": [
         {"name": "models/gemini-3-flash", "inputTokenLimit": 5, "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-3.1-pro-preview", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
         {"name": "models/embedding-1", "supportedGenerationMethods": ["embedContent"]},
     ]}
     assert parse_model_list("gemini", gemini) == [Model("gemini", "gemini-3-flash", 5)]
@@ -161,3 +163,25 @@ def test_every_task_finds_a_specialist():
 def test_local_models_that_can_write_code():
     installed = [("qwen2.5-coder:7b", 4.7), ("llama3.1:latest", 4.9), ("llama3.2:1b", 1.3), ("moondream:latest", 1.9), ("big:70b", 40), ("deepseek-r1:8b", 5.2), ("nomic-embed-text", 2)]
     assert [n for n, gb in installed if router_module.usable_local_model({"name": n, "size": gb * 1e9})] == ["qwen2.5-coder:7b", "llama3.1:latest"]
+
+
+def test_a_model_without_free_quota_rests_for_a_day():
+    r = make(STRONG, OTHER)
+    r.failed(STRONG, 429, "Quota exceeded for metric: free_tier_requests, limit: 0, model: x", 5)
+    assert r.candidates() == [OTHER] and r.next_free_in() > 80_000
+
+
+@pytest.mark.asyncio
+async def test_after_a_failure_another_provider_is_asked(db_conn, monkeypatch):
+    many = [Model("gemini", f"gemini-3.{i}-flash", 100_000) for i in range(9)]
+    make(*many, SMALL, monkeypatch=monkeypatch)
+    asked = []
+
+    def completion(model, **options):
+        asked.append(model)
+        if "gemini" in model:
+            raise Error(503)
+        return answer("hello")
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")).model == SMALL and len(asked) == 2

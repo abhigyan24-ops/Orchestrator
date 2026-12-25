@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
 
@@ -19,7 +20,7 @@ litellm.suppress_debug_info = True
 
 LLM_TIMEOUT_SECONDS = 180
 ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
-MAX_MODELS_PER_CALL = 5
+MAX_MODELS_PER_CALL = 8
 
 # Who is thinking right now, for the control room: key -> {role, model, task_id}
 at_work: dict[object, dict] = {}
@@ -121,7 +122,11 @@ async def call_llm(
     needed = tokens + (1000 if light else ANSWER_TOKENS)
     candidates = router.candidates(needed, light, avoid_family, last, role)
     errors, temporary = [], router.next_free_in() is not None
-    for model in candidates[:MAX_MODELS_PER_CALL]:
+    waiting, troubles = list(candidates), Counter()
+    for _ in range(min(len(candidates), MAX_MODELS_PER_CALL)):
+        # After a failure another provider comes first, because models of one provider often fail together.
+        model = min(waiting, key=lambda m: troubles[m.provider])
+        waiting.remove(model)
         started = time.monotonic()
         router.started(model)
         seat = object()
@@ -136,6 +141,7 @@ async def call_llm(
             status = 413 if isinstance(e, litellm.ContextWindowExceededError) else int(getattr(e, "status_code", 0) or 0)
             message = str(e)
             router.failed(model, status, message, retry_after(e))
+            troubles[model.provider] += 1
             await _log(role, model, started, error=message)
             errors.append(f"{model.id}: {message[:200]}")
             temporary = temporary or status in (0, 429) or status >= 500

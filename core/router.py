@@ -300,7 +300,9 @@ class Router:
     def failed(self, model: Model, status: int, message: str, retry_after: Optional[float]) -> None:
         """Decide how long a model stays out after an error."""
         self._strikes[model.id] = strikes = self._strikes.get(model.id, 0) + 1
-        if status == 429:
+        if status == 429 and re.search(r"limit: 0(?![.\d])", message):
+            self.rest(model.id, 24 * 3600, "The free plan does not include this model")
+        elif status == 429:
             whole_account = "free-models-per" in message   # OpenRouter's limit for all free models together
             wait = retry_after or min(3600, 60 * 2 ** (strikes - 1))
             self.rest(model.provider if whole_account else model.id, wait, "Rate limit reached")
@@ -357,6 +359,8 @@ def parse_model_list(provider: str, data: dict) -> list[Model]:
             Model("gemini", m["name"].removeprefix("models/"), m.get("inputTokenLimit") or 32_000)
             for m in data.get("models", [])
             if "generateContent" in m.get("supportedGenerationMethods", []) and m["name"].startswith("models/gemini")
+            # The pro models have a free limit of 0. The other two are second names for models that are in the list anyway.
+            and not re.search(r"-pro\b|-latest$|customtools", m["name"])
         ]
     models = []
     for m in data.get("data", []):

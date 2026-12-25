@@ -82,7 +82,7 @@ A person decides in these cases, even if everything passed:
 
 The preferences differ per role on purpose, so the quotas of all providers are used side by side. They are not a benchmark. Results outweigh them soon.
 
-**Fall back.** When a call fails, the next model gets it. A limit puts the model to rest for as long as the provider says. A refused key puts the whole provider to rest. When every model rests, the task waits and comes back by itself.
+**Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A refused key puts the whole provider to rest. When every model rests, the task waits and comes back by itself.
 
 The quotas in the code are estimates that only spread the work. The real limit is whatever the provider answers.
 
