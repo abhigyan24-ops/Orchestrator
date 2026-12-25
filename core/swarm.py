@@ -272,7 +272,7 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
             code = [c.path for c in changes if not c.path.lower().endswith(DOCUMENTS)]
             if specialist == "docs" and code:
                 raise EditError(f"This task is about documentation only. Do not change {', '.join(code)}.")
-            run.after |= apply_changes(folder, changes, run.shown)
+            run.after |= apply_changes(folder, changes, run.shown, run.before)
         except ValueError as e:
             feedback = f"The answer could not be used: {e}"
             # Show the files it wanted to change, so the next attempt does not have to guess what is in them.
@@ -307,10 +307,16 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
             continue
 
         # 3. Review by another family of models
-        approved, review, reviewer = await review_change(task_text, diff[: budget], writer.family)
+        # A diff hides what is just outside of it, such as an import. Small files are shown in full as well.
+        whole = run.show_files([p for p, text in run.after.items() if text is not None])
+        change = f"{diff}\n\nThe changed files as they are now:\n{whole}" if len(diff) + len(whole) <= 12_000 else diff
+        if len(change) <= budget:
+            approved, review, reviewer = await review_change(task_text, change, writer.family)
+        else:
+            approved, review, reviewer = None, "The change is too long for a review by the available models.", ""
         await run.step("review", {True: f"Code reviewer ({reviewer}) approved", False: f"Code reviewer ({reviewer}) rejected it", None: "Not reviewed"}[approved], review)
         if approved and SENSITIVE.search("\n".join(line for line in diff.splitlines() if line.startswith("+"))):
-            safe, note_, by = await review_change(task_text, diff[: budget], writer.family, role="security")
+            safe, note_, by = await review_change(task_text, change, writer.family, role="security")
             await run.step("review", {True: f"Security reviewer ({by}) approved", False: f"Security reviewer ({by}) rejected it", None: "No security review"}[safe], note_)
             if safe is not True:
                 approved, review = safe, note_
@@ -352,7 +358,7 @@ async def _add_tests(run: Run, task_text: str, diff: str, files: list[str], writ
             raise ValueError("The answer contains no test file.")
         for change in changes:
             run.before.setdefault(change.path, read_text(run.folder, change.path))
-        written = apply_changes(run.folder, changes, run.shown)
+        written = apply_changes(run.folder, changes, run.shown, run.before)
     except (NoModelAvailable, ValueError) as e:
         await run.step("problem", "The test engineer delivered nothing usable", str(e))
         return files

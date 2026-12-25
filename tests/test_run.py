@@ -269,6 +269,14 @@ async def test_the_technical_writer_leaves_the_code_alone(bench):
     assert "mul" not in bench.show("app.py") and bench.show("README.md") == "# Demo"
 
 
+@pytest.mark.asyncio
+async def test_a_change_the_reviewer_cannot_see_completely_waits_for_a_person(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "CONTEXT_CHARS", 400)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING and "too long" in task.result_summary and "mul" not in bench.show("app.py")
+
+
 # ---- The queue ----
 
 @pytest.mark.asyncio

@@ -74,6 +74,20 @@ def test_file_names_from_other_places(repo):
     assert names("<think>```python wrong.py\nx\n```</think>```python right.py\nx\n```") == ["right.py"]
 
 
+def test_existing_tests_cannot_disappear(tmp_path):
+    old = "def test_a():\n    pass\n\n\nasync def test_b():\n    pass\n"
+    (tmp_path / "test_x.py").write_text(old)
+    change = lambda text: apply_changes(str(tmp_path), parse_changes(f"```python test_x.py\n{text}\n```"), {"test_x.py"}, {"test_x.py": old})
+    with pytest.raises(EditError, match="had 2 tests and would have 1.*Missing: test_b"):
+        change("def test_a():\n    pass")
+    assert (tmp_path / "test_x.py").read_text() == old
+    change("def test_a():\n    pass\n\n\ndef test_renamed():\n    pass")
+    js = "it('adds', () => {})\ntest(\"b\", () => {})\n"
+    (tmp_path / "a.test.js").write_text(js)
+    with pytest.raises(EditError, match="had 2 tests"):
+        apply_changes(str(tmp_path), parse_changes("```js a.test.js\nit('adds', () => {})\n```"), {"a.test.js"}, {"a.test.js": js})
+
+
 def test_delete_and_diff(repo):
     before = {"app.py": APP, "b.py": None}
     after = run(repo, "```delete app.py\n```\n```python b.py\nx = 1\n```")

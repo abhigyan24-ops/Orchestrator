@@ -143,8 +143,22 @@ def read_text(root: str, path: str) -> Optional[str]:
         return None
 
 
-def apply_changes(root: str, changes: list[Change], shown: set[str]) -> dict[str, Optional[str]]:
+def _tests_in(text: str) -> list[str]:
+    return re.findall(r"^[ \t]*(?:async[ \t]+)?def (test\w*)|\b((?:it|test)(?:\.\w+)?[ \t]*\([ \t]*(?:'[^'\n]*'|\"[^\"\n]*\"|`[^`\n]*`))", text, re.M)
+
+
+def _check_tests_are_kept(path: str, original: Optional[str], text: Optional[str]) -> None:
+    """Tests that are gone cannot fail. A model may rename tests or add some, but not end up with fewer."""
+    old, new = _tests_in(original or ""), _tests_in(text or "")
+    if text is not None and len(new) < len(old):
+        gone = ", ".join(a or b for a, b in old if (a, b) not in new)
+        raise EditError(f"{path} had {len(old)} tests and would have {len(new)}. Keep the existing tests and add yours. Missing: {gone[:600]}")
+
+
+def apply_changes(root: str, changes: list[Change], shown: set[str], original: Optional[dict[str, Optional[str]]] = None) -> dict[str, Optional[str]]:
     """Write the changes and return the new text per file, None for a deleted one.
+
+    `original` holds the files as they were before the task, to notice tests that disappear.
 
     A file that the model has not been shown may not be replaced or deleted, because that would silently
     throw away code it does not know about.
@@ -167,6 +181,7 @@ def apply_changes(root: str, changes: list[Change], shown: set[str]) -> dict[str
         else:
             result[change.path] = change.content
     for path, text in result.items():
+        _check_tests_are_kept(path, (original or {}).get(path), text)
         # A marker the model misplaced. Files that had such lines before, like a guide to git, may keep them.
         if text and MARKER.search(text) and not MARKER.search(read_text(root, path) or ""):
             raise EditError(f"{path} would contain a leftover <<<<<<< or >>>>>>> line. Use the markers only around SEARCH and REPLACE.")
