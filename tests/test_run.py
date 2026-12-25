@@ -409,11 +409,12 @@ async def test_documentation_waits_for_the_code(db_pool, monkeypatch):
     async def decompose(*args):
         return [
             {"title": "README", "category": "docs"}, {"title": "API", "category": "backend", "depends_on": ["README"]},
-            {"title": "Page", "category": "frontend", "depends_on": ["API"]}, {"title": "Tests", "category": "testing", "depends_on": ["README"]},
+            {"title": "Page", "category": "frontend", "depends_on": ["API"]}, {"title": "Tests", "category": "testing", "depends_on": ["API"]},
         ]
 
     monkeypatch.setattr(pm_llm, "decompose_feature", decompose)
     tasks = {t.title: t for t in await planner.plan_feature("p", "x")}
     ids = lambda *names: sorted(tasks[n].id for n in names)
-    assert tasks["README"].dependencies == ids("API", "Page") and tasks["Tests"].dependencies == ids("API", "Page", "README")
+    assert "Tests" not in tasks   # the developers write them
+    assert tasks["README"].dependencies == ids("API", "Page")
     assert tasks["API"].status == TaskStatus.READY and tasks["Page"].dependencies == ids("API")

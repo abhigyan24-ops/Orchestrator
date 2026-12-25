@@ -46,9 +46,16 @@ def order_by_dependency(plan: List[dict]) -> List[dict]:
     return ordered
 
 
-def _docs_and_tests_last(plan: list[dict]) -> None:
-    """Documentation and extra tests wait for the code, or they would describe something that may never be finished."""
-    late = [t for t in plan if developer_for(_text(t.get("category"))) in ("docs", "tester")]
+def _arrange(plan: list[dict]) -> list[dict]:
+    """Two rules that the project head knows but does not always follow.
+
+    Developers write the tests for their own change, so separate test tasks in a plan with code only cost quota.
+    Documentation waits for the code, or it would describe something that may never be finished.
+    """
+    kind = lambda t: developer_for(_text(t.get("category")))
+    if any(kind(t) not in ("docs", "tester") for t in plan):
+        plan = [t for t in plan if kind(t) != "tester"]
+    late = [t for t in plan if kind(t) in ("docs", "tester")]
     code = [t.get("title") for t in plan if t not in late]
     for t in late:
         # What the code itself waits for is left out, so this cannot create a cycle.
@@ -57,6 +64,7 @@ def _docs_and_tests_last(plan: list[dict]) -> None:
     for t in plan:
         if t not in late:
             t["depends_on"] = [p for p in _parents(t, {x.get("title") for x in plan}) if p not in names]
+    return plan
 
 
 async def _outline(repo_url: Optional[str], query: str) -> str:
@@ -80,7 +88,7 @@ async def plan_feature(project_id: str, description: str, repo_url: Optional[str
     if not plan:
         raise ValueError("The PM model did not return a usable plan.")
 
-    _docs_and_tests_last(plan)
+    plan = _arrange(plan)
     created: dict[str, Task] = {}
     titles = {t.get("title") for t in plan}
     async with transaction() as conn:
