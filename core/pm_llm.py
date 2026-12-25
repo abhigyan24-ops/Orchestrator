@@ -18,7 +18,7 @@ from db.connection import transaction
 litellm.telemetry = False
 litellm.suppress_debug_info = True
 
-LLM_TIMEOUT_SECONDS = 180
+LLM_TIMEOUT_SECONDS = 90      # overloaded models hang, and another provider is usually free
 ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
 MAX_MODELS_PER_CALL = 8
 
