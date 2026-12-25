@@ -1,7 +1,7 @@
 """Switches that survive a restart, stored in the database."""
 from db.connection import transaction
 
-DEFAULTS = {"swarm_enabled": False, "auto_merge": True}
+DEFAULTS = {"swarm_enabled": False, "auto_merge": True, "agents_easy": False}
 
 
 async def get(name: str) -> bool:

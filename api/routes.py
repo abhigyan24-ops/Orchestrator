@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field, StringConstraints
 
 from db.connection import get_connection
-from core import context_manager, events, planner, plans, pm_llm, settings, team
+from core import agents, context_manager, events, planner, plans, pm_llm, settings, team
 from core.git_agent import GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
@@ -379,6 +379,43 @@ async def get_team():
 async def refresh_models():
     await model_router.ready(force=True)
     return {"providers": model_router.overview()}
+
+
+# ---- Computers whose coding tools work for the team ----
+
+class RunnerCreate(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+
+
+@router.get("/runners")
+async def get_runners():
+    return {"runners": await agents.overview(), "easy": await settings.get("agents_easy")}
+
+
+@router.post("/runners")
+async def connect_runner(req: RunnerCreate):
+    """The key is part of this answer only. Afterwards the server knows just its hash."""
+    try:
+        return {"key": await agents.add_runner(req.name)}
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.delete("/runners/{runner_id}")
+async def disconnect_runner(runner_id: int):
+    try:
+        await agents.remove_runner(runner_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"status": "success"}
+
+
+@router.post("/runners/easy")
+async def toggle_easy_tasks(req: SwarmToggle):
+    """Give easy tasks to the coding tools as well, or keep their quota for the hard ones."""
+    await settings.put("agents_easy", req.enabled)
+    events.changed()
+    return {"status": "success", "easy": req.enabled}
 
 
 class ProjectContextUpdate(BaseModel):

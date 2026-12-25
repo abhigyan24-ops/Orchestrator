@@ -69,6 +69,12 @@ This lets the whole team work on a small practice repository on your computer. W
 
 ---
 
+### Coding tools on your computer
+
+OpenCode, and any other coding tool with a command line, can write code for the team while your computer is on. Each job runs in
+a locked Docker container, and the change goes through the same tests and review as any other.
+See [docs/RUNNER.md](docs/RUNNER.md).
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -200,6 +206,7 @@ core/planner.py             Turns answers into a draft, and a draft into tasks
 core/task_manager.py        The queue: claims, dependencies, retries
 core/workers.py             Background work: the swarm, the watchdog, open pull requests
 core/swarm.py               One task from claim to merge
+core/agents.py              Jobs for coding tools on connected computers
 core/repo_map.py            Outline of a repository, picks the files that matter
 core/edits.py               Reads and applies the changes a model proposes
 core/qa_runner.py           Runs the tests
@@ -213,6 +220,7 @@ api/                        REST API and the read-only status page
 mcp_server/                 MCP tools and token check
 db/                         Schema and migrations, applied at startup
 static/                     Control room
+runner/                     The program for a connected computer: tools and their containers
 scripts/try_team.py         The whole team on a practice repository
 tests/                      Real git, real tests and a real database. Only the models and the GitHub API are played
 ```

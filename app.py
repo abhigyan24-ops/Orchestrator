@@ -11,6 +11,7 @@ import uvicorn
 from mcp_server.auth import token_matches
 from mcp_server.server import mcp
 from api.routes import router as api_router
+from api.runner import router as runner_router
 from api.dashboard import router as dashboard_router
 from db.connection import apply_schema, init_pool, close_pool
 from core import plans
@@ -96,6 +97,7 @@ async def mcp_auth_middleware(request: Request, call_next):
 
 
 # Include REST API and dashboard routers
+app.include_router(runner_router)
 app.include_router(api_router)
 app.include_router(dashboard_router)
 

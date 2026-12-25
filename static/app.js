@@ -509,7 +509,7 @@ async function drawTeam() {
 // ---- Keys ----
 
 async function drawKeys() {
-    const [{ providers }, keys] = await Promise.all([api('/models'), api('/credentials')]);
+    const [{ providers }, keys, { runners, easy }] = await Promise.all([api('/models'), api('/credentials'), api('/runners')]);
     const names = new Set(providers.map(p => p.name)), isGitHub = k => /github/i.test(k.tool_name);
     const github = keys.filter(isGitHub), other = keys.filter(k => !names.has(k.tool_name) && !isGitHub(k));
     const remove = k => h('button', { onclick: run(async () => {
@@ -535,6 +535,19 @@ async function drawKeys() {
                 p.has_key && !mine.length && p.name !== 'ollama' && h('p', {}, 'The key comes from the server settings.'),
                 p.name !== 'ollama' && h('div', { class: 'tools' }, h('button', { onclick: () => keyForm(p, mine) }, p.has_key ? 'Replace key' : 'Add key'), link(p.signup, 'Get a free key')));
         })),
+        h('div', { class: 'heading' }, h('h2', {}, 'Coding tools on your computer'), h('button', { onclick: runnerForm }, 'Connect a computer'),
+            h('p', {}, 'Tools such as OpenCode can write code for the team while your computer is on. Every change still goes through the same tests and the same review. When no computer is there, the free models do the work.')),
+        runners.length > 0 && h('ul', { class: 'cards' }, runners.map(r => h('li', {}, h('h3', {}, r.name),
+            h('p', {}, r.task_id ? `${r.tool} works on task #${r.task_id}` : r.online ? 'Connected, waits for work' : 'Not connected right now'),
+            r.tools.map(t => h('p', { class: t.rests_for ? 'error' : '' }, `${t.name}, uses ${shortModel(t.model)}`, t.rests_for > 0 && `. ${t.reason}, so it rests for ${plural(Math.ceil(t.rests_for / 60), 'minute')}`)),
+            h('div', { class: 'tools' }, h('button', { 'aria-label': `Disconnect ${r.name}`, onclick: run(async () => {
+                if (!confirm(`Disconnect "${r.name}"? Its key stops working.`)) return;
+                await api(`/runners/${r.id}`, { method: 'DELETE' });
+                await draw();
+            }) }, 'Disconnect'))))),
+        runners.length > 0 && h('div', { class: 'tools' }, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: easy, onchange: async e => {
+            try { await post('/runners/easy', { enabled: e.target.checked }); } catch (error) { toast(error.message, true); }
+        } }), 'Give them easy tasks as well, not only medium and hard ones')),
         h('div', { class: 'heading' }, h('h2', {}, 'Accounts of your coding tools'), h('button', { onclick: () => keyForm(null, []) }, 'Add account')),
         other.length ? h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
             h('thead', {}, h('tr', {}, ['Tool', 'Account', 'State', ''].map(x => h('th', { scope: 'col' }, x)))),
@@ -630,6 +643,28 @@ function keyForm(provider, old) {
     });
 }
 
+function runnerForm() {
+    let key = '';
+    form('Connect a computer', [
+        h('p', {}, 'The computer needs Python, Docker and a copy of the orchestrator project.'),
+        field('name', 'Name of the computer', { required: true, maxlength: 60, placeholder: 'My laptop' })],
+    'Create a key', async data => {
+        key = (await post('/runners', data)).key;
+        $('form').addEventListener('close', () => { showRunnerKey(key); draw(); }, { once: true });
+    });
+}
+
+function showRunnerKey(key) {
+    const box = $('form'), command = 'python runner/run.py setup';
+    box.replaceChildren(h('div', {}, h('h2', { id: 'form-title' }, 'Your key'),
+        h('p', { class: 'warning' }, 'It is shown only now. It can fetch and return jobs, and nothing else.'),
+        h('pre', { tabindex: 0 }, key), h('div', { class: 'tools' }, h('button', { onclick: run(() => navigator.clipboard.writeText(key), 'Copied.') }, 'Copy key')),
+        h('p', {}, 'On that computer, open a terminal in the orchestrator folder and run this. It asks for the address of this page and for the key.'),
+        h('pre', { tabindex: 0 }, `${command}\npython runner/run.py build\npython runner/run.py`), h('p', {}, `Address: ${location.origin}`),
+        h('div', { class: 'tools' }, h('button', { class: 'primary', onclick: () => box.close() }, 'I have copied it'))));
+    box.showModal();
+}
+
 // ---- Pages ----
 
 const PAGES = { board: drawBoard, plan: drawPlan, team: drawTeam, keys: drawKeys, connect: drawConnect };
@@ -670,6 +705,7 @@ async function listen() {
             if (changed) {
                 if (['', '#board'].includes(location.hash)) await draw();
                 if (place()[0] === 'plan') await refreshPlan();
+                if (place()[0] === 'keys' && !$('form').open) await draw();
                 if ($('drawer').open) await drawTask();
             }
         } catch (e) {

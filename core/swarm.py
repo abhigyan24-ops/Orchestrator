@@ -9,16 +9,17 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 from typing import Optional
 
-from core import context_manager, events, settings, team
+from core import agents, context_manager, events, pm_llm, settings, team
 from core.edits import EditError, apply_changes, make_diff, parse_changes, read_text
 from core.git_agent import GitAgent, NothingChanged, slugify
 from core.models import Task, TaskStatus
-from core.pm_llm import NoModelAvailable, call_llm, current_task, parse_json_reply
+from core.pm_llm import NoModelAvailable, Reply, call_llm, current_task, parse_json_reply
 from core.qa_runner import check_default_branch, is_test_file, verify_and_run_task_tests
 from core.repo_map import RepoMap
-from core.router import router
+from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
 from core.task_manager import TaskLost, get_task, keep_claim, update_task_status
 
@@ -236,28 +237,38 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
     task_text = await run.describe_task()
     budget = min(CONTEXT_CHARS, router.prompt_budget() * 3)
     repo = RepoMap(folder)
-    files = await run.explore(task_text, repo, max(4000, budget - len(task_text) - 8000))
-    await run.step("read", f"Read {len(files)} of {len(repo.texts)} files", "\n".join(files))
+    files: list[str] = []
+    explored = False
     outline = repo.overview(6000, task_text)
     note = "" if healthy else f"\n\nThe tests already fail before your change:\n{base_output[-3000:]}"
 
     specialist = team.developer_for(task.category)
-    feedback, usable, tried = "", False, []
+    feedback, usable, tried, tools = "", False, [], []
     for attempt in range(1, MAX_ATTEMPTS + 1):
         await update_task_status(task_id, TaskStatus.IN_PROGRESS, retry_count=attempt - 1, claim=claim)
         # Every attempt sees the files as they are now, so a retry repairs the last version instead of starting over.
-        prompt = f"{task_text}\n\nRepository outline:\n{outline}\n\nFiles:\n{run.show_files(files)}{note}"
         fixing = bool(feedback) and usable
-        if feedback:
-            prompt += f"\n\nYour last attempt had a problem. The files above already contain it, except for changes that could not be applied.\n{feedback}\n\nFix this."
+        problem = feedback and f"\n\nThe last attempt had a problem. The files already contain it, except for changes that could not be applied.\n{feedback}\n\nFix this."
         role = "fixer" if fixing else specialist
         # Easy tasks start with a junior, which means a small model. When that fails, the strong models take over.
         junior = attempt == 1 and team.is_junior_work(specialist, task.complexity_score)
-        reply = await call_llm(
-            [{"role": "system", "content": f"{WORKER_PROMPT}\n\n{team.ROLES[role].advice}"}, {"role": "user", "content": prompt}],
-            role=role, light=junior, last=tuple(tried))
+        answer = None
+        if len(tools) < agents.MAX_TURNS and await agents.can_help(task.complexity_score, attempt):
+            answer, reply = await _ask_tool(run, role, f"{team.ROLES[role].advice}\n\n{task_text}{note}{problem}", tuple(tools))
+        if answer:
+            tools.append(answer.tool)
+        else:
+            if not explored:
+                explored = True
+                found = await run.explore(task_text, repo, max(4000, budget - len(task_text) - 8000))
+                files = list(dict.fromkeys([*found, *files]))
+                await run.step("read", f"Read {len(files)} of {len(repo.texts)} files", "\n".join(files))
+            prompt = f"{task_text}\n\nRepository outline:\n{outline}\n\nFiles:\n{run.show_files(files)}{note}{problem}"
+            reply = await call_llm(
+                [{"role": "system", "content": f"{WORKER_PROMPT}\n\n{team.ROLES[role].advice}"}, {"role": "user", "content": prompt}],
+                role=role, light=junior, last=tuple(tried))
         writer = reply.model
-        who = f"{team.title(role, junior)} ({writer.id})"
+        who = f"{answer.tool} on {answer.runner} ({writer.name})" if answer else f"{team.title(role, junior)} ({writer.id})"
 
         async def rejected(outcome: str):
             # Another model gets the next try: it is less likely to be stuck on the same mistake.
@@ -267,7 +278,9 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
         # 1. Apply
         changes = []
         try:
-            changes = parse_changes(reply.text)
+            changes = answer.changes() if answer else parse_changes(reply.text)
+            if answer:
+                run.shown |= {c.path for c in changes}   # the tool had the whole repository in front of it
             for path in (c.path for c in changes):
                 run.before.setdefault(path, read_text(folder, path))
             code = [c.path for c in changes if not c.path.lower().endswith(DOCUMENTS)]
@@ -332,6 +345,25 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
         return
 
     await _give_up(run, usable, feedback)
+
+
+async def _ask_tool(run: Run, role: str, prompt: str, tried: tuple[str, ...]) -> tuple[Optional[agents.Answer], Optional[Reply]]:
+    """Let a coding tool on a connected computer write the change. Nothing is lost when that does not work out."""
+    started, seat = time.monotonic(), object()
+
+    async def taken(runner: agents.Runner, tool: str):
+        pm_llm.at_work[seat] = {"role": role, "model": f"{tool}/{runner.tools[tool]}", "task_id": run.task.id}
+        await run.step("plan", f"{tool} on {runner.name} started to work")
+
+    try:
+        answer = await agents.write(run.task.id, run.task.title, prompt, run.folder, tried, taken)
+    except agents.AgentProblem as e:
+        await run.step("problem", "No coding tool delivered, so the free models take over", str(e))
+        return None, None
+    finally:
+        pm_llm.at_work.pop(seat, None)
+    writer = Model(answer.tool, answer.model)
+    return answer, Reply(answer.summary, writer, await pm_llm._log(role, writer, started, answer))
 
 
 async def _analyse(run: Run, task_text: str, diff: str, problem: str, writer_family: str) -> str:

@@ -60,6 +60,7 @@ button:disabled { opacity: .55; cursor: progress; }
 .switch[aria-checked=true]::before { background: radial-gradient(circle at 1.45rem 50%, #17364d .36rem, transparent .4rem) #8be0b3; }
 .top .quiet { color: #d5e4ee; }
 .offline { padding: .5rem 2rem; background: var(--call); color: #13293a; }
+#form .warning { margin: .8rem 0; }
 #page { padding: 1.25rem clamp(.8rem, 2.5vw, 2rem) 4rem; }
 
 /* The team: a row of seats, lit while somebody works */

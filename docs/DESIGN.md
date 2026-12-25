@@ -116,6 +116,22 @@ The preferences differ per role on purpose, so the quotas of all providers are u
 
 The quotas in the code are estimates that only spread the work. The real limit is whatever the provider answers.
 
+## Coding tools on your computer
+
+A task can also be written by a coding tool such as OpenCode, on a computer that somebody connected. [RUNNER.md](RUNNER.md)
+describes how to use it. The decisions behind it:
+
+- **The computer asks, the server never calls.** A home computer has no public address, and needs none this way. The runner
+  waits in a request of up to 20 seconds, so a job starts at once.
+- **A tool replaces one step, the writing.** Everything that makes a change trustworthy stays on the server: the rules for
+  edits, the tests, the review by another family of models, and the GitHub token.
+- **Any failure ends in the old way.** No computer, no quota, a broken connection or a timeout: the free models write
+  instead, and the task loses no attempt. So the runner can be switched off at any time.
+- **Jobs live in memory.** They belong to a run that lives in memory, too. After a restart the task goes back to the queue.
+- **Every job is logged like a model call**, with the tool as the provider, so tools and models can be compared later.
+
+The queue is in `core/agents.py`, its addresses in `api/runner.py`, and the program for the computer in `runner/`.
+
 ## Editing code safely
 
 Models answer with small search-and-replace blocks, or with whole new files ([core/edits.py](../core/edits.py)). All blocks are checked before the first file changes. An answer is refused, with the reason, when
