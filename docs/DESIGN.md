@@ -104,6 +104,7 @@ The state lives in PostgreSQL, not in memory.
 - A worker claims a task with a random token and renews the claim while it works. If the server dies, the claim runs out and the task goes back to the queue. After three lost runs it is marked as failed.
 - Every later write checks that token. A worker that lost its task, for example because you cancelled it, cannot merge any more.
 - One repository is worked on by one worker at a time, so tasks do not collide.
+- Documentation and extra tests always wait for the code of the same plan, whatever the project head wrote.
 - A task can depend on several others. It becomes ready when the last of them is done, also when two finish at the same moment.
 - Every step is stored as an event. The task page in the control room is that list.
 - Database changes run at startup, once each, under a lock.

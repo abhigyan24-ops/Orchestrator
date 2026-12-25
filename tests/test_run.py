@@ -392,3 +392,20 @@ async def test_developer_and_reviewer_see_the_complete_request(bench, monkeypatc
     bench.play([GOOD])
     await swarm.execute_task_with_swarm(*await task_manager.claim_for_swarm())
     assert "only below 100" in bench.models.prompts["developer"][0] and "only below 100" in bench.models.prompts["reviewer"][0]
+
+
+@pytest.mark.asyncio
+async def test_documentation_waits_for_the_code(db_pool, monkeypatch):
+    from core import planner, pm_llm
+
+    async def decompose(*args):
+        return [
+            {"title": "README", "category": "docs"}, {"title": "API", "category": "backend", "depends_on": ["README"]},
+            {"title": "Page", "category": "frontend", "depends_on": ["API"]}, {"title": "Tests", "category": "testing", "depends_on": ["README"]},
+        ]
+
+    monkeypatch.setattr(pm_llm, "decompose_feature", decompose)
+    tasks = {t.title: t for t in await planner.plan_feature("p", "x")}
+    ids = lambda *names: sorted(tasks[n].id for n in names)
+    assert tasks["README"].dependencies == ids("API", "Page") and tasks["Tests"].dependencies == ids("API", "Page", "README")
+    assert tasks["API"].status == TaskStatus.READY and tasks["Page"].dependencies == ids("API")
