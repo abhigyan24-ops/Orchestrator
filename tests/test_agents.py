@@ -306,6 +306,15 @@ def test_a_new_sign_in_does_not_touch_the_old_one(monkeypatch):
     assert "cp /home/node/keep/0" not in script and script.index("codex login") < script.index("keep/0.new")
 
 
+def test_a_sign_in_that_failed_is_not_saved(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "docker", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 1))
+    with pytest.raises(SystemExit, match="saved no sign-in"):
+        runner.login(runner_tools.BUILT_IN["kiro"])
+    script = calls[0][-1]
+    assert script.index("whoami") < script.index("|| exit 1") < script.index("keep/0.new")
+
+
 def test_setup_explains_a_key_in_the_wrong_place(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(runner, "SETTINGS", tmp_path / "s.json")
     given, keys = iter(["run_abc", "https://run_abc", "example.org", "https://x.example.org/#keys"]), iter(["https://x.example.org", "run_abc"])

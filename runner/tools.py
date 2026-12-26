@@ -69,7 +69,7 @@ BUILT_IN = {t.name: t for t in (
         name="kiro", install="curl -fsSL https://cli.kiro.dev/install | bash",
         command='kiro-cli chat --no-interactive --trust-all-tools --wrap never {model_option} "$(cat "$TASK")"',
         model="kiro/auto", model_option="--model",
-        login="kiro-cli login --license free --use-device-flow", keep=("/home/node/.local/share/kiro-cli/data.sqlite3",), renews=True,
+        login="kiro-cli login --license free --use-device-flow && kiro-cli whoami", keep=("/home/node/.local/share/kiro-cli/data.sqlite3",), renews=True,
         note="Uses the credits of your Kiro plan.",
     ),
     Tool(

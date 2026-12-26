@@ -40,6 +40,8 @@ JUDGE = runner.Tool(name="judge", command="true", model="none")     # the contai
 JUDGE_SECONDS = 90
 PAUSE_SECONDS = 60         # a computer that is only busy does not stand still for this long
 GROQ_TOKENS = 8000        # the free plan counts prompt and answer together, per minute
+NO_CONNECTION = re.compile(r"cannot reach the network|network ?unreachable|could not load the available models|fetch failed|connection (error|refused|reset|lost)|"
+                           r"service unavailable|bad gateway|ENOTFOUND|ECONNRE|ETIMEDOUT|EAI_AGAIN|could not resolve host|stream disconnected", re.I)
 API = {
     "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY", "FALLBACK_PM_KEY")),
     "mistral": ("https://api.mistral.ai/v1", ("MISTRAL_API_KEY",)),
@@ -98,6 +100,8 @@ def with_tool(tool, task: Task) -> dict:
     result = runner.work_on(tool, task.prompt, buffer.getvalue())
     if result.get("problem") in ("quota", "login"):
         raise NotMeasured(f"{result['problem']}: {result['summary'][-400:]}")
+    if result.get("problem") and NO_CONNECTION.search(result["summary"][-600:]):      # its last words, not a task that is about networks
+        raise NotMeasured(f"no connection: {result['summary'][-400:]}")
     if named := re.search(r"^model: (\S+)", result.get("summary", ""), re.M):
         result["uses"] = named.group(1)       # Codex says which model it chose
     return result

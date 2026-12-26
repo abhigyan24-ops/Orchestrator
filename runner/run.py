@@ -216,8 +216,9 @@ def login(tool: Tool) -> None:
     if tool.note:
         print(tool.note)
     # A new sign-in starts from nothing. Codex cancels the one it finds, even if the new one is never finished.
+    # Nothing is saved after a failed one: Kiro creates its file before anybody has signed in.
     folders = "".join(f"mkdir -p {shlex.quote(posixpath.dirname(path))}; " for path in tool.keep)
-    script = f"{folders}{tool.login}\n{_save_sign_in(tool)}" + " || ".join(f"[ -f {shlex.quote(path)} ]" for path in tool.keep)
+    script = f"{folders}(\n{tool.login}\n) || exit 1\n{_save_sign_in(tool)}" + " || ".join(f"[ -f {shlex.quote(path)} ]" for path in tool.keep)
     done = docker("run", "--rm", "-it", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", *_kept(tool), image(tool), "sh", "-c", script)
     if done.returncode:
         sys.exit(f"\n{tool.name} saved no sign-in, so it is not ready yet.")

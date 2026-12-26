@@ -60,6 +60,23 @@ def test_a_task_during_which_the_computer_slept_does_not_count(places, monkeypat
     assert list(board.overview()["rows"][0]["results"]) == ["01-slug"]
 
 
+@pytest.mark.parametrize("problem,summary,counts", [
+    ("failed", "Error: Kiro cannot reach the network. Check your connection and try again.", False),
+    ("failed", "Error: Kiro could not load the available models. Please try again.", False),
+    ("quota", "Usage limit reached", False),
+    ("failed", "I read about ECONNRESET first. " + "x" * 700 + " I changed nothing.", True),
+    ("failed", "I changed nothing.", True),
+])
+def test_a_lost_connection_is_not_a_failure(monkeypatch, problem, summary, counts):
+    monkeypatch.setattr(bench.runner, "work_on", lambda *a: {"problem": problem, "summary": summary})
+    task = board.all_tasks()[0]
+    if counts:
+        assert bench.with_tool(None, task)["problem"] == problem
+    else:
+        with pytest.raises(bench.NotMeasured):
+            bench.with_tool(None, task)
+
+
 def test_the_most_solved_come_first_and_then_the_fastest(places):
     for name, solved, seconds in (("slow", 2, 9), ("best", 3, 50), ("fast", 2, 1)):
         results = {t.name: {"solved": i < solved, "seconds": seconds, "why": ""} for i, t in enumerate(board.all_tasks()[:4])}

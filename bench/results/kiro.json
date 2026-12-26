@@ -1,0 +1,89 @@
+{
+ "label": "Kiro",
+ "kind": "tool",
+ "model": "",
+ "version": "3.14.0",
+ "results": {
+  "01-slug": {
+   "solved": true,
+   "seconds": 31.5,
+   "why": ""
+  },
+  "02-cart": {
+   "solved": true,
+   "seconds": 30.6,
+   "why": ""
+  },
+  "03-duration": {
+   "solved": true,
+   "seconds": 26.4,
+   "why": ""
+  },
+  "04-pages": {
+   "solved": true,
+   "seconds": 34.4,
+   "why": ""
+  },
+  "05-ranking": {
+   "solved": true,
+   "seconds": 32.8,
+   "why": ""
+  },
+  "06-report": {
+   "solved": true,
+   "seconds": 64.7,
+   "why": ""
+  },
+  "07-cache": {
+   "solved": true,
+   "seconds": 53.8,
+   "why": ""
+  },
+  "08-retry": {
+   "solved": true,
+   "seconds": 53.7,
+   "why": ""
+  },
+  "09-events": {
+   "solved": true,
+   "seconds": 64.1,
+   "why": ""
+  },
+  "10-split": {
+   "solved": true,
+   "seconds": 45.4,
+   "why": ""
+  },
+  "11-slots": {
+   "solved": true,
+   "seconds": 47.3,
+   "why": ""
+  },
+  "12-stock": {
+   "solved": true,
+   "seconds": 61.2,
+   "why": ""
+  },
+  "13-formula": {
+   "solved": true,
+   "seconds": 72.5,
+   "why": ""
+  },
+  "14-router": {
+   "solved": true,
+   "seconds": 125.8,
+   "why": ""
+  },
+  "15-undo": {
+   "solved": false,
+   "seconds": 61.9,
+   "why": "Failed: test_none_is_a_value, test_shell_words"
+  },
+  "16-pipeline": {
+   "solved": false,
+   "seconds": 95.5,
+   "why": "Failed: order and results, failures, the first of several failures"
+  }
+ },
+ "measured": "2026-12-26"
+}
