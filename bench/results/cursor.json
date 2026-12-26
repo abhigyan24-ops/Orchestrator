@@ -1,0 +1,64 @@
+{
+ "label": "Cursor",
+ "kind": "tool",
+ "model": "",
+ "version": "2026.12.23-045d656",
+ "results": {
+  "01-slug": {
+   "solved": true,
+   "seconds": 37.1,
+   "why": ""
+  },
+  "02-cart": {
+   "solved": true,
+   "seconds": 23.4,
+   "why": ""
+  },
+  "03-duration": {
+   "solved": true,
+   "seconds": 21.1,
+   "why": ""
+  },
+  "04-pages": {
+   "solved": true,
+   "seconds": 26.9,
+   "why": ""
+  },
+  "05-ranking": {
+   "solved": true,
+   "seconds": 16.3,
+   "why": ""
+  },
+  "06-report": {
+   "solved": true,
+   "seconds": 41.5,
+   "why": ""
+  },
+  "07-cache": {
+   "solved": true,
+   "seconds": 31.9,
+   "why": ""
+  },
+  "08-retry": {
+   "solved": true,
+   "seconds": 30.3,
+   "why": ""
+  },
+  "09-events": {
+   "solved": true,
+   "seconds": 82.4,
+   "why": ""
+  },
+  "10-split": {
+   "solved": true,
+   "seconds": 35.5,
+   "why": ""
+  },
+  "11-slots": {
+   "solved": true,
+   "seconds": 42.2,
+   "why": ""
+  }
+ },
+ "measured": "2026-12-26"
+}

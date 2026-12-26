@@ -72,7 +72,7 @@ python runner/run.py                 # start the runner again, so that it uses t
 The first usable tool in the settings file gets the job. If its change fails, the next one gets the second turn.
 
 **State of testing.** OpenCode has done real tasks. Codex, GitHub Copilot and Kiro have done a practice task and all 16 tasks of the
-[scoreboard](SCOREBOARD.md) with an account, and Cursor a practice task. Claude Code installs, starts in the container and reports
+[scoreboard](SCOREBOARD.md) with an account. Cursor has done 11 of them, then the weekly limit of its free plan was used up. Claude Code installs, starts in the container and reports
 correctly that nobody is signed in. Its work with an account has not been tested yet, so begin with `try` on a practice folder.
 
 **Accounts and money.** Sign in only with your own account, and use it only for your own tasks. OpenAI recommends API keys for

@@ -31,6 +31,7 @@ python bench/run.py show                              # the scoreboard in the te
 
 - **A used-up limit, a lost sign-in or a broken connection is not a failure.** The measurement stops, and the same command goes on from there.
 - **Keep the computer awake.** When it sleeps during a task, that task does not count and the measurement stops in the same way.
+- **A participant can be incomplete.** The page then says how many tasks are not measured yet. The tasks go from easy to hard, so the missing ones are the hard ones: 11 of 11 is not better than 14 of 16.
 - **A plan can be too small for a model.** Groq's free plan allows Qwen 3.8 27B only 1,000 answer tokens a minute, so most tasks cannot be asked. It is not on the board, because that says nothing about the model.
 - To measure again from the beginning, delete the participant's file in `bench/results` first.
 - When a test turns out to be wrong, correct it and run `python bench/run.py judge`. It judges the saved answers again and asks nobody.
