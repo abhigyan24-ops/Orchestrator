@@ -83,8 +83,10 @@ variable in `env`, because each use of a key can cost money. Terms change, so re
 **Your sign-in** stays in a Docker volume on your computer, one per tool. The orchestrator never gets it. A job sees the sign-in
 of its own tool, because the tool needs it. `python runner/run.py remove codex` deletes it.
 
-Antigravity has a command line as well (`agy -p`), and its terms allow this use, but it is not built in, because its installer
-could not be tested. It can be described like any other tool.
+Antigravity has a command line as well (`agy -p`), but it is not built in, because its work could not be tested. Version 1.6.4
+installs and starts in the container, and without a password store it looks for its sign-in in
+`~/.gemini/antigravity-cli/antigravity-oauth-token`. Google then asked for a verification of the account and refused the sign-in.
+With an account that Google accepts, it can be described like any other tool.
 
 ### A tool of your own
 
