@@ -30,6 +30,7 @@ python bench/run.py show                              # the scoreboard in the te
 `model` knows `groq`, `mistral` and `openrouter`. It uses the variables `GROQ_API_KEY` (or `FALLBACK_PM_KEY`), `MISTRAL_API_KEY` and `OPENROUTER_API_KEY`. Each participant needs 16 jobs or requests from your quota. With a paid plan they cost money.
 
 - **A used-up limit, a lost sign-in or a broken connection is not a failure.** The measurement stops, and the same command goes on from there.
+- **Keep the computer awake.** When it sleeps during a task, that task does not count and the measurement stops in the same way.
 - **A plan can be too small for a model.** Groq's free plan allows Qwen 3.8 27B only 1,000 answer tokens a minute, so most tasks cannot be asked. It is not on the board, because that says nothing about the model.
 - To measure again from the beginning, delete the participant's file in `bench/results` first.
 - When a test turns out to be wrong, correct it and run `python bench/run.py judge`. It judges the saved answers again and asks nobody.

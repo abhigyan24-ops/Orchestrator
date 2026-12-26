@@ -71,9 +71,9 @@ python runner/run.py                 # start the runner again, so that it uses t
 
 The first usable tool in the settings file gets the job. If its change fails, the next one gets the second turn.
 
-**State of testing.** OpenCode has done real tasks, and Codex a practice task with a free ChatGPT plan. The other four install, start in the
-container and report correctly that nobody is signed in. Their work with an account has not been tested yet, so begin with `try`
-on a practice folder.
+**State of testing.** OpenCode has done real tasks. Codex and GitHub Copilot have done a practice task and all 16 tasks of the
+[scoreboard](SCOREBOARD.md) with an account. Claude Code, Kiro and Cursor install, start in the container and report correctly that
+nobody is signed in. Their work with an account has not been tested yet, so begin with `try` on a practice folder.
 
 **Accounts and money.** Sign in only with your own account, and use it only for your own tasks. OpenAI recommends API keys for
 automation, and advises against using a ChatGPT sign-in for public repositories. Plans have limits, and if you have allowed

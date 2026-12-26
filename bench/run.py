@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,7 @@ _spec.loader.exec_module(runner)
 ANSWERS = HERE / "answers"            # stays on this computer, so that a changed test does not need new answers
 JUDGE = runner.Tool(name="judge", command="true", model="none")     # the container of the runner without any tool in it
 JUDGE_SECONDS = 90
+PAUSE_SECONDS = 60         # a computer that is only busy does not stand still for this long
 GROQ_TOKENS = 8000        # the free plan counts prompt and answer together, per minute
 API = {
     "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY", "FALLBACK_PM_KEY")),
@@ -156,6 +158,32 @@ def with_model(provider: str, model: str, task: Task) -> dict:
 
 # ---- Measuring ----
 
+class Awake:
+    """Notices when the computer slept during a task. Its time is wrong then, and a tool that ran out of time did not fail."""
+
+    def __init__(self, tick: float = 5):
+        self.tick, self.pause, self.done = tick, 0.0, threading.Event()
+        self.last = time.time()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def look(self) -> None:
+        now = time.time()        # the clock on the wall: on Linux the other one stands still during sleep
+        self.pause, self.last = max(self.pause, now - self.last), now
+
+    def watch(self) -> None:
+        while not self.done.wait(self.tick):
+            self.look()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.done.set()
+        self.thread.join()
+        self.look()
+
+
 def load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
@@ -184,8 +212,11 @@ def measure(name: str, facts: dict, ask) -> None:
             continue
         started = time.monotonic()
         try:
-            answer = ask(task)
+            with Awake() as awake:
+                answer = ask(task)
             answer.setdefault("seconds", time.monotonic() - started)
+            if awake.pause > PAUSE_SECONDS:
+                raise NotMeasured(f"The computer slept for {awake.pause / 60:.0f} minutes during this task.")
             result = note(task, answer)
         except NotMeasured as e:
             sys.exit(f"{name}: stopped before {task.name}. {e}\nRun the same command again to go on.")

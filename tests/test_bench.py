@@ -46,6 +46,20 @@ def test_a_limit_is_not_a_failure_and_the_next_run_goes_on(places, monkeypatch):
     assert len(asked) == 17 and asked[3] == asked[4] and len(board.overview()["rows"][0]["results"]) == 16
 
 
+def test_a_task_during_which_the_computer_slept_does_not_count(places, monkeypatch):
+    monkeypatch.setattr(bench, "judge", lambda task, changes: (True, ""))
+    clock = [1000.0]
+    monkeypatch.setattr(bench.time, "time", lambda: clock[0])
+
+    def ask(task):
+        clock[0] += 9 * 3600 if task.name == "02-cart" else 20
+        return {"problem": "timeout", "summary": ""} if task.name == "02-cart" else {"files": {}, "seconds": 20}
+
+    with pytest.raises(SystemExit, match="slept for 540 minutes"):
+        bench.measure("test", {"label": "Test", "kind": "tool", "model": "", "version": "1"}, ask)
+    assert list(board.overview()["rows"][0]["results"]) == ["01-slug"]
+
+
 def test_the_most_solved_come_first_and_then_the_fastest(places):
     for name, solved, seconds in (("slow", 2, 9), ("best", 3, 50), ("fast", 2, 1)):
         results = {t.name: {"solved": i < solved, "seconds": seconds, "why": ""} for i, t in enumerate(board.all_tasks()[:4])}
