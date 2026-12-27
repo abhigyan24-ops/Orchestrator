@@ -56,7 +56,7 @@ This lets the whole team work on a small practice repository on your computer. W
 
 | Feature | Details |
 |---|---|
-| **Control room** | The board, who is working on what with which model, the order of the tasks, and for each task its history, diffs, test output, reviews and token use. At `/` |
+| **Control room** | The board, who is working on what with which model, the order of the tasks, and for each task its history, diffs, test output, reviews and token use. At `/`. Every task has its own address, such as `/#task/32` |
 | **Planning conversation** | Questions, answers and an editable draft. Stored in the database, and no task is created before you approve |
 | **Task queue** | Statuses: `ready`, `in_progress`, `blocked`, `pending` (waits for you), `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota`, `cancelled` |
 | **Dependencies** | A task can depend on several others and stays `blocked` until all of them are done |
@@ -217,6 +217,7 @@ core/team.py                The roles, their instructions and preferred models
 core/router.py              Finds free models and decides who gets a call
 core/pm_llm.py              Calls to models, and the project head
 core/plans.py               Conversations with the project head, up to the approval
+core/recording.py           Turns a finished job into a file for the replay page, and takes out keys and addresses
 core/planner.py             Turns answers into a draft, and a draft into tasks
 core/task_manager.py        The queue: claims, dependencies, retries
 core/workers.py             Background work: the swarm, the watchdog, open pull requests
@@ -235,6 +236,7 @@ api/                        REST API and the read-only status page
 mcp_server/                 MCP tools and token check
 db/                         Schema and migrations, applied at startup
 static/                     Control room
+replay/                     The public page that plays a recorded job
 runner/                     The program for a connected computer: tools and their containers
 bench/                      The scoreboard: tasks, hidden tests, results
 picker/                     The trained model: collecting answers, training, exam
