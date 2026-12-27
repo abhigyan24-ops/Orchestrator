@@ -135,3 +135,14 @@ def test_reasons():
     assert bench.reason("FAILED hidden/test_a.py::test_one - x\nFAILED hidden/test_a.py::test_two[1-2] - y") == "Failed: test_one, test_two[1-2]"
     assert bench.reason("FAILED hidden/test_a.py::test_v[2 ^ 3-8] - assert 1") == "Failed: test_v[2 ^ 3-8]"
     assert bench.reason("ok 1 - fine\nnot ok 2 - the limit\n  ---\nnot ok 3 - hidden/a.test.js") == "Failed: the limit"
+
+
+def test_the_exam_of_the_trained_model(places, monkeypatch, tmp_path):
+    assert board.overview()["picker"]["used"] is False
+    monkeypatch.setattr(board, "PICKER", tmp_path / "missing.json")
+    assert board.overview()["picker"] is None
+
+    report = json.loads((board.HERE.parent / "picker" / "report.json").read_text(encoding="utf-8"))
+    # The router may only use the model when it won, and it did not.
+    assert report["used"] is False and report["lead"]["low"] < 0
+    assert {"guessing", "picker", "ceiling"} == set(report["order"])

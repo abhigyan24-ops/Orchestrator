@@ -7,6 +7,7 @@ from statistics import median
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
+PICKER = HERE.parent / "picker" / "report.json"
 LABELS = {"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code", "copilot": "GitHub Copilot", "kiro": "Kiro", "cursor": "Cursor"}
 
 
@@ -50,4 +51,5 @@ def overview() -> dict:
             solved = [r["seconds"] for r in row["results"].values() if r["solved"]]
             rows.append(row | {"name": path.stem, "solved": len(solved), "seconds": median(r["seconds"] for r in row["results"].values())})
     rows.sort(key=lambda r: (-r["solved"], r["seconds"], r["name"]))
-    return {"tasks": tasks, "rows": rows}
+    picker = json.loads(PICKER.read_text(encoding="utf-8")) if PICKER.exists() else None
+    return {"tasks": tasks, "rows": rows, "picker": picker}

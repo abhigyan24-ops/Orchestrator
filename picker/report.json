@@ -1,0 +1,45 @@
+{
+ "answers": 753,
+ "tasks": 147,
+ "models": 7,
+ "error": {
+  "pass rate": 0.5732,
+  "picker": 0.5634
+ },
+ "lead": {
+  "middle": 0.0099,
+  "low": -0.0168,
+  "high": 0.0345
+ },
+ "order": {
+  "guessing": 0.5,
+  "picker": 0.6027,
+  "ceiling": 0.8405
+ },
+ "routing": [
+  {
+   "to_small": 0.25,
+   "tasks": 26,
+   "picker": 1.0,
+   "blind": 0.9911
+  },
+  {
+   "to_small": 0.5,
+   "tasks": 26,
+   "picker": 1.0,
+   "blind": 0.9808
+  },
+  {
+   "to_small": 0.75,
+   "tasks": 26,
+   "picker": 1.0,
+   "blind": 0.9704
+  }
+ ],
+ "trained_on": 2298,
+ "scoreboard": {
+  "results": 32,
+  "order": 0.5884
+ },
+ "used": false
+}

@@ -84,6 +84,10 @@ See [docs/RUNNER.md](docs/RUNNER.md).
 
 The same 16 coding tasks for every tool and model, decided by hidden tests in a container without internet. The Scores page shows who solved what and how long it took. [docs/SCOREBOARD.md](docs/SCOREBOARD.md) explains the method and its limits.
 
+### Trained model
+
+A small prediction model, trained on about 3,000 marked answers, tries to tell from the text of a task which AI model will solve it. It did not beat the simple pass rate in its exam, so the router does not use it. [docs/PICKER.md](docs/PICKER.md) shows the method and the numbers.
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -231,6 +235,7 @@ db/                         Schema and migrations, applied at startup
 static/                     Control room
 runner/                     The program for a connected computer: tools and their containers
 bench/                      The scoreboard: tasks, hidden tests, results
+picker/                     The trained model: collecting answers, training, exam
 scripts/try_team.py         The whole team on a practice repository
 tests/                      Real git, real tests and a real database. Only the models and the GitHub API are played
 ```

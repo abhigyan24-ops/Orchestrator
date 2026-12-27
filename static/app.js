@@ -523,7 +523,7 @@ const named = row => row.kind === 'tool' ? row.label : shortModel(row.model);
 const duration = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : `${(s / 60).toFixed(1)} min`;
 
 async function drawScores() {
-    const { tasks, rows } = await api('/scoreboard');
+    const { tasks, rows, picker } = await api('/scoreboard');
     if (!rows.length) return h('div', { class: 'empty' }, h('h2', {}, 'Nothing measured yet'), h('p', {}, 'docs/SCOREBOARD.md explains how to measure a coding tool or a model.'));
     const of = (row, level) => tasks.filter(t => t.level === level && row.results[t.name]);
     const cell = (row, t) => {
@@ -556,6 +556,19 @@ async function drawScores() {
                 h('ul', {}, missed.map(t => h('li', {}, h('b', {}, t.title), ' ', row.results[t.name].why))));
         }),
         h('p', { class: 'measured' }, `Measured ${[...new Set(rows.map(r => r.measured))].sort().join(', ')}. Tools and models change, so newer versions can do better or worse.`),
+        picker && drawPicker(picker),
+    ];
+}
+
+function drawPicker({ order, lead, answers, tasks, trained_on: learned, scoreboard }) {
+    const rows = [['Guessing', order.guessing], ['The trained model, from the text of the task', order.picker], ['Knowing how the other models did on the task', order.ceiling]];
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Can a trained model choose better?'),
+            h('p', {}, `Not yet, so it is not used. A small prediction model learned from ${learned.toLocaleString()} answers which tasks a model will solve. Then it had one exam: ${answers} answers to ${tasks} tasks it had never seen.`)),
+        h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Result of the trained model' }, h('table', { class: 'results' },
+            h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Who puts the tasks in order, from likely solved to unlikely'), h('th', { scope: 'col' }, 'Score'))),
+            h('tbody', {}, rows.map(([name, score]) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, score.toFixed(2))))))),
+        h('p', { class: 'measured' }, `0.5 is guessing and 1 is perfect. Its lead over simply using the pass rate of each model was ${lead.middle.toFixed(3)}, but luck alone can move that between ${lead.low.toFixed(3)} and ${lead.high.toFixed(3)}. On the tasks of this scoreboard it reached ${scoreboard.order.toFixed(2)}. docs/PICKER.md explains the method.`),
     ];
 }
 
