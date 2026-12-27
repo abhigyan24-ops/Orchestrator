@@ -35,7 +35,20 @@ function mood(step) {
     if (step.kind === 'approved' || /\b(passed|passes|approved|merged)\b/i.test(step.title || '')) return 'good';
     return { you: 'person', note: 'person' }[step.kind] || 'work';
 }
-const MARK = { bad: '✕', good: '✓', person: '•', work: '•' };
+const MARK = {
+    bad: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM7.7 7.7l4.6 4.6M12.3 7.7l-4.6 4.6',
+    good: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM7 10.2l2.100 2.100L13.200 8',
+    person: 'M10 3.500a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4 16.500c.5-3 2.800-4.500 6-4.500s5.500 1.500 6 4.500',
+    work: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9.900v.2',
+};
+function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS(svg.namespaceURI, 'path');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('class', 'icon');
+    path.setAttribute('d', MARK[name]);
+    svg.append(path);
+    return h('span', { class: 'mark', 'aria-hidden': 'true' }, svg);
+}
 
 function diffView(text) {
     return h('pre', { class: 'diff', tabindex: 0 }, text.split('\n').map(line => {
@@ -51,7 +64,7 @@ function player(film) {
 
     const rows = steps.map((s, i) => h('li', { class: mood(s) },
         h('button', { onclick: () => { stop(); go(i); } },
-            h('span', { class: 'mark', 'aria-hidden': 'true' }, s.kind === 'end' ? '★' : MARK[mood(s)]),
+            icon(s.kind === 'end' ? 'good' : mood(s)),
             h('span', { class: 'what' }, titleOf(s, steps)),
             h('small', {}, s.task ? `Task ${s.task}, ` : '', `after ${clock(s.at)}`))));
     const list = h('ol', { class: 'steps', 'aria-label': 'All steps' }, rows);
@@ -109,7 +122,7 @@ function player(film) {
         const task = film.tasks[s.task - 1];
         return [
             task && h('p', { class: 'which' }, `Task ${s.task}: ${task.title}`),
-            h('h3', {}, titleOf(s, steps)),
+            h('h3', {}, icon(mood(s)), h('span', {}, titleOf(s, steps))),
             s.kind === 'approved' && [h('p', {}, `${plural(film.tasks.length, 'task')} went to the team. No developer model was asked before this point.`), plan(false)],
             s.kind === 'pr' && link(s.text, 'Open the pull request on GitHub'),
             s.text && s.kind !== 'pr' && (s.kind === 'code' && s.text.includes('@@') ? diffView(s.text)
