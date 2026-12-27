@@ -263,7 +263,8 @@ async function drawTask() {
             (stopped || t.status === 'cancelled') && act('retry', 'Let the team try again', 'Back in the queue.', !t.pr_url),
             !finished && act('done', 'Mark as done', 'Marked as done.'),
             !finished && act('cancel', 'Cancel task', 'Cancelled.'),
-            t.pr_url && link(t.pr_url, 'Pull request')),
+            t.pr_url && link(t.pr_url, 'Pull request'),
+            t.plan_id && h('a', { href: `#plan/${t.plan_id}`, onclick: () => drawer.close() }, 'The plan it came from')),
         (t.brief || t.description) && h('div', {}, h('h3', {}, 'What to do'), h('p', { class: 'long' }, t.brief || t.description)),
         t.brief && t.description && h('details', { 'data-id': 'request', open: opened.has('request') || null }, h('summary', { 'data-focus': 'request' }, 'The complete request'), h('p', { class: 'long' }, t.description)),
         t.acceptance_criteria && h('div', {}, h('h3', {}, 'Done when'), h('p', { class: 'long' }, t.acceptance_criteria)),
@@ -379,7 +380,9 @@ function showPlan(plan) {
         talk.notice.dataset.state = state;
         const step = (path, text) => h('button', { onclick: run(async () => showPlan(await post(`/plans/${plan.id}/${path}`))) }, text);
         talk.notice.replaceChildren(...[
-            state === 'approved' && h('p', {}, 'Approved. ', h('a', { href: '#board' }, 'The tasks are on the board.')),
+            state === 'approved' && h('div', {}, h('p', {}, 'Approved. ', h('a', { href: '#board' }, 'The tasks are on the board.')),
+                h('p', {}, 'When every task is finished you can save the whole job as a recording for the public replay page. Read the file before you publish it.'),
+                h('div', { class: 'tools' }, h('button', { onclick: run(() => saveRecording(plan.id), 'Recording saved.') }, 'Save recording'))),
             state === 'thinking' && h('div', { class: 'thinking' }, h('p', {}, 'The project head is thinking. This can take a minute, and you can leave this page.'), step('stop', 'Stop')),
             plan.error && h('div', { class: 'stuck' }, h('p', {}, plan.error), step('again', 'Ask again')),
         ].filter(Boolean));
@@ -394,6 +397,13 @@ function showPlan(plan) {
         talk.draft.replaceChildren(...draftView(plan).flat().filter(Boolean));
         if (focus) focusDraft(focus);
     }
+}
+
+async function saveRecording(id) {
+    const text = JSON.stringify(await api(`/plans/${id}/recording`), null, 1);
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    h('a', { href: url, download: 'recording.json' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // After a change the buttons are new. Go back to the same one, or to its neighbour when it is gone or switched off.

@@ -78,6 +78,7 @@ class Task(BaseModel):
     pr_url: Optional[str] = None
     result_summary: Optional[str] = None
     retry_count: int = 0
+    plan_id: Optional[int] = None
     worker_provider: Optional[str] = None
     recoveries: int = 0
     created_at: datetime

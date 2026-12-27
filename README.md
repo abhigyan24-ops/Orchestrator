@@ -69,6 +69,11 @@ This lets the whole team work on a small practice repository on your computer. W
 
 ---
 
+### Show a job to others
+
+A finished job can be saved as a recording and played to anybody, without a sign-in and without using any quota.
+See [docs/REPLAY.md](docs/REPLAY.md).
+
 ### Coding tools on your computer
 
 OpenCode, Codex, Claude Code, GitHub Copilot, Kiro, Cursor, and any other coding tool with a command line, can write code for the team while your computer is on. Each job runs in

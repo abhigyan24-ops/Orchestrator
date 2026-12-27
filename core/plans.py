@@ -131,6 +131,7 @@ async def approve(plan_id: int, version: int) -> list[Task]:
             raise Conflict("The draft has no tasks yet.")
         _, messages = await _load(plan_id, c)
         created = await planner.create_tasks(plan["project_id"], plan["repo_url"], full_request(messages), plan["tasks"], c)
+        await c.execute("UPDATE tasks SET plan_id = $1 WHERE id = ANY($2::int[])", plan_id, [t.id for t in created])
         await c.execute("UPDATE plans SET approved_at = NOW(), error = NULL, updated_at = NOW() WHERE id = $1", plan_id)
         after_commit(events.changed)
     return created

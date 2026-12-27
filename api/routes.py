@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from bench import board as scoreboard
 from db.connection import get_connection
-from core import agents, context_manager, events, planner, plans, pm_llm, settings, team
+from core import agents, context_manager, events, planner, plans, pm_llm, recording, settings, team
 from core.git_agent import GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
@@ -250,6 +250,12 @@ async def edit_draft(plan_id: int, req: DraftEdit):
 async def approve_plan(plan_id: int, req: PlanApproval):
     """Create the tasks. The version makes sure that the person approves the draft they are looking at."""
     return {"tasks": [t.id for t in await _plan(plans.approve(plan_id, req.version))]}
+
+
+@router.get("/plans/{plan_id}/recording")
+async def record_plan(plan_id: int):
+    """Everything that happened in a finished plan, without private data, as a file for the public replay page."""
+    return await _plan(recording.record(plan_id))
 
 
 @router.delete("/plans/{plan_id}")

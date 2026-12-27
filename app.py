@@ -89,7 +89,7 @@ async def mcp_auth_middleware(request: Request, call_next):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
 
     response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/static"):
+    if request.url.path == "/" or request.url.path.startswith(("/static", "/replay")):
         response.headers["Cache-Control"] = "no-cache"   # the browser asks whether a file changed, so an update shows at once
         response.headers["Content-Security-Policy"] = CONTENT_POLICY
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -110,6 +110,10 @@ async def health_check():
 
 # Serve static assets under /static/ (JS, CSS)
 app.mount("/static", StaticFiles(directory="static"), name="static_assets")
+
+
+# One recorded job for everybody. It is only files: nothing on this page asks the server or the database for anything.
+app.mount("/replay", StaticFiles(directory="replay", html=True), name="replay")
 
 
 @app.get("/", include_in_schema=False)
