@@ -11,6 +11,16 @@
 
 Tasks from before this feature do not know their plan, so they cannot be recorded.
 
+## Publish it on GitHub Pages
+
+GitHub Pages serves the branch `gh-pages`, which holds only this folder. After a new recording is committed:
+
+```
+git subtree push --prefix replay origin gh-pages
+```
+
+The first time, choose the branch `gh-pages` under **Settings > Pages**. The current recording is at <https://abhigyan24-ops.github.io/Orchestrator/>. An AI assistant operated the web app for it: it wrote the messages, approved the plan and merged the changes for the owner.
+
 ## What is taken out
 
 [core/recording.py](../core/recording.py) removes keys and tokens, e-mail addresses, database addresses, the names of connected computers, user names in paths and the working folders of the server. It also shortens long texts. It works with patterns, so it cannot know that a sentence or a file name is private. That is why a person reads the file.

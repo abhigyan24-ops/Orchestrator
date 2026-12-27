@@ -6,6 +6,8 @@ It is also an [MCP](https://modelcontextprotocol.io/) server. Cursor, Claude Cod
 
 It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) database. How it works inside, and why: **[docs/DESIGN.md](docs/DESIGN.md)**.
 
+**[Watch a recorded job](https://abhigyan24-ops.github.io/Orchestrator/)**: two tasks from the first message to the merge, with two unusable answers on the way. Nothing to install and no sign-in.
+
 ---
 
 ## How It Works

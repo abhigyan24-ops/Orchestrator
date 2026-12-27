@@ -1,0 +1,247 @@
+{
+ "format": 1,
+ "recorded": "2026-12-27",
+ "project": "shop-test",
+ "repo": "https://github.com/abhigyan24-ops/shop-test",
+ "tasks": [
+  {
+   "title": "Add receipt() method to Cart class",
+   "category": "backend",
+   "status": "done",
+   "difficulty": 2,
+   "pr": "https://github.com/abhigyan24-ops/shop-test/pull/5",
+   "text": "Implement receipt() method in cart.py that returns formatted text: for each item a line \"{name} x{qty}: ${line_total}\" with two decimals, include a discount line only when discounted_total() < total(), and always end with a total line. For an empty cart return only \"Total: $0.00\". Add unit tests covering empty cart, multiple items, and discounted totals without altering existing tests.",
+   "done_when": "- receipt() returns \"Total: $0.00\" for an empty cart\n- receipt() includes a line per added item formatted as \"{name} x{qty}: ${line_total}\" with two decimals\n- receipt() includes a discount line \"Discount ({code}): -${discount_amount}\" only when discounted_total() is lower than total()\n- receipt() ends with a line \"Total: ${final_total}\" with two decimals\n- All new tests pass alongside existing test suite",
+   "builds_on": []
+  },
+  {
+   "title": "Add receipt() example to README",
+   "category": "docs",
+   "status": "done",
+   "difficulty": 1,
+   "pr": "https://github.com/abhigyan24-ops/shop-test/pull/6",
+   "text": "Update README.md to include a short example showing how to call the new receipt() method and display its output.",
+   "done_when": "- README contains a code snippet that creates a Cart, adds items, applies a discount, calls receipt(), and shows the expected formatted text\n- The example reflects the formatting rules defined in the receipt() method",
+   "builds_on": [
+    1
+   ]
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "kind": "you",
+   "text": "Add a receipt() method to the cart. It returns a text with one line per item (name, quantity, line total), a discount line if a discount applies, and the final total. Amounts have two decimals. Add tests and a short README example. The existing methods and tests must not change."
+  },
+  {
+   "at": 27,
+   "kind": "head",
+   "text": "Got it, here’s the plan."
+  },
+  {
+   "at": 43,
+   "kind": "you",
+   "text": "Good plan, one change: two rules contradict each other. An empty cart should also end with a total line, so receipt() for an empty cart returns only \"Total: $0.00\". Show the discount line only when discounted_total() is lower than total()."
+  },
+  {
+   "at": 65,
+   "kind": "note",
+   "text": "Changed: “Add receipt() method to Cart class”"
+  },
+  {
+   "at": 73,
+   "kind": "approved",
+   "text": ""
+  },
+  {
+   "at": 82,
+   "kind": "tests",
+   "task": 1,
+   "title": "The default branch passes its tests",
+   "text": "ALL TESTS PASSED (Zero failures across 1 test files):\n\n=== pytest ===\n.........                                                                [100%]\n9 passed in 0.21s",
+   "calls": 0,
+   "tokens": 0
+  },
+  {
+   "at": 84,
+   "kind": "read",
+   "task": 1,
+   "title": "Read 3 of 3 files",
+   "text": "README.md\ncart.py\ntest_cart.py",
+   "calls": 0,
+   "tokens": 0
+  },
+  {
+   "at": 87,
+   "kind": "problem",
+   "task": 1,
+   "title": "Junior backend developer (gemini/gemini-3.1-flash-lite) gave an unusable answer",
+   "text": "README.md: the SEARCH/REPLACE block is not complete.\n\nI will implement the `receipt()` method in the `Cart` class to iterate through items and format the string output according to the requirements, and I will update `README.md` and add new test cases to `test_cart.py`.\n\n```python cart.py\n<<<<<<< SEARCH\n    def discounted_total(self):\n        if self._discount_code == \"SAVE10\":\n            return self.total() * 0.9\n        if self._discount_code == \"SAVE25\" and self.total() >= 100:\n            return self.total() * 0.75\n        return self.total()\n=======\n    def discounted_total(self):\n        if self._discount_code == \"SAVE10\":\n            return self.total() * 0.9\n        if self._discount_code == \"SAVE25\" and self.total() >= 100:\n            return self.total() * 0.75\n        return self.total()\n\n    def receipt(self):\n        if not self.items:\n            return \"Total: $0.00\"\n\n        lines = []\n        for name, price, quantity in self.items:\n            lines.append(f\"{name} x{quantity}: ${price * quantity:.2f}\")\n\n        total_before = self.total()\n        final_total = self.discounted_total()\n\n        if final_total < total_before:\n            discount_amount = total_before - final_total\n            lines.append(f\"Discount ({self._discount_code}): -${discount_amount:.2f}\")\n\n        lines.append(f\"Total: ${final_total:.2f}\")\n        return \"\\n\".join(lines)\n>>>>>>> REPLACE\n```\n\n```python README.md\n<<<<<<< SEARCH\n- **`SAVE25`**: Takes 25% off the cart total, but only when the cart total is 100 or more.\n- Unknown codes raise a `ValueError`.\n=======\n- **`SAVE25`**: Takes 25% off the cart total, but only when the cart total is 100 or more.\n- Unknown codes raise a `ValueError`.\n\n## Receipt\n\nYou can get a formatted receipt using `receipt()`:\n\n```python\ncart.receipt()\n# \"pen x3: $30.00\\nTotal: $30.00\"\n```\n>>>>>>> REPLACE\n```\n\n```python test_cart.py\n<<<<<<< SEARCH\n    for bad in (\"SALE\", \"SAVE90\", \"\"):\n        try:\n            cart.apply_discount(bad)\n        except ValueError:\n            pass\n        else:\n            raise AssertionError(\n                \"apply_discount({!r}) should raise ValueError\".format(bad))\n=======\n    for bad in (\"SALE\", \"SAVE90\", \"\"):\n        try:\n            cart.apply_discount(bad)\n        except ValueError:\n            pass\n        else:\n            raise AssertionError(\n                \"apply_discount({!r}) should raise ValueError\".format(bad))\n\n\ndef test_receipt_empty():\n    cart = Cart()\n    assert cart.receipt() == \"Total: $0.00\"\n\n\ndef test_receipt_items():\n    cart = Cart()\n    cart.add(\"apple\", 2.0, 2)\n    cart.add(\"banana\", 1.5, 1)\n    assert cart.receipt() == \"apple x2: $4.00\\nbanana x1: $1.50\\nTotal: $5.50\"\n\n\ndef test_receipt_discount():\n    cart = Cart()\n    cart.add(\"item\", 100, 1)\n    cart.apply_discount(\"SAVE10\")\n    assert cart.receipt() == \"item x1: $100.00\\nDiscount (SAVE10): -$10.00\\nTotal: $90.00\"\n>>>>>>> REPLACE\n```",
+   "calls": 1,
+   "tokens": 2775
+  },
+  {
+   "at": 88,
+   "kind": "plan",
+   "task": 1,
+   "title": "opencode started to work",
+   "text": "",
+   "calls": 1,
+   "tokens": 2775
+  },
+  {
+   "at": 122,
+   "kind": "code",
+   "task": 1,
+   "title": "opencode (opencode/deepseek-v4.1-flash-free) changed 3 files",
+   "text": "--- a/README.md\n+++ b/README.md\n@@ -9,3 +9,19 @@\n - **`SAVE10`**: Takes 10% off the cart total.\n - **`SAVE25`**: Takes 25% off the cart total, but only when the cart total is 100 or more.\n - Unknown codes raise a `ValueError`.\n+\n+## Receipts\n+\n+`cart.receipt()` returns a formatted receipt. Items are listed with their\n+quantity and line total, a discount line appears only when a discount is\n+applied, and the final total is always shown:\n+\n+```python\n+cart = Cart()\n+cart.add(\"pen\", 2.5, 2)\n+cart.apply_discount(\"SAVE10\")\n+print(cart.receipt())\n+# pen x2: $5.00\n+# Discount (SAVE10): -$0.50\n+# Total: $4.50\n+```\n--- a/cart.py\n+++ b/cart.py\n@@ -27,3 +27,20 @@\n         if self._discount_code == \"SAVE25\" and self.total() >= 100:\n             return self.total() * 0.75\n         return self.total()\n+\n+    def receipt(self):\n+        if not self.items:\n+            return \"Total: $0.00\"\n+        lines = []\n+        for name, price, quantity in self.items:\n+            line_total = price * quantity\n+            lines.append(\n+                \"{} x{}: ${:.2f}\".format(name, quantity, line_total))\n+        total = self.total()\n+        final_total = self.discounted_total()\n+        if final_total < total:\n+            discount_amount = total - final_total\n+            lines.append(\"Discount ({}): -${:.2f}\".format(\n+                self._discount_code, discount_amount))\n+        lines.append(\"Total: ${:.2f}\".format(final_total))\n+        return \"\\n\".join(lines)\n--- /dev/null\n+++ b/tests/test_receipt.py\n@@ -0,0 +1,37 @@\n+from cart import Cart\n+\n+\n+def test_receipt_empty_cart():\n+    cart = Cart()\n+    assert cart.receipt() == \"Total: $0.00\"\n+\n+\n+def test_receipt_multiple_items_without_discount():\n+    cart = Cart()\n+    cart.add(\"pen\", 2.5, 2)\n+    cart.add(\"book\", 10, 1)\n+    assert cart.receipt() == (\n+        \"pen x2: $5.00\\n\"\n+        \"book x1: $10.00\\n\"\n+        \"Total: $15.00\"\n+    )\n+\n+\n+def test_receipt_with_discount():\n+    cart = Cart()\n+    cart.add(\"book\", 40, 3)\n+    cart.apply_discount(\"SAVE25\")\n+    assert cart.receipt() == (\n+        \"book x3: $120.00\\n\"\n+        \"Discount (SAVE25): -$30.00\\n\"\n+        \"Total: $90.00\"\n+    )\n+\n+\n+def test_receipt_does_not_show_discount_when_not_applied():\n+    cart = Cart()\n+    cart.add(\"pen\", 10, 3)\n+    assert cart.receipt() == (\n+        \"pen x3: $30.00\\n\"\n+        \"Total: $30.00\"\n+    )",
+   "calls": 2,
+   "tokens": 2775
+  },
+  {
+   "at": 127,
+   "kind": "tests",
+   "task": 1,
+   "title": "Tests passed",
+   "text": "ALL TESTS PASSED (Zero failures across 2 test files):\n\n=== pytest ===\n.............                                                            [100%]\n13 passed in 0.11s",
+   "calls": 2,
+   "tokens": 2775
+  },
+  {
+   "at": 128,
+   "kind": "review",
+   "task": 1,
+   "title": "Code reviewer (groq/openai/gpt-oss-120b) approved",
+   "text": "All criteria met. receipt() handles empty cart, item lines, discount line condition, and total formatting correctly. No logic errors or missing imports. Tests added cover required cases.",
+   "calls": 3,
+   "tokens": 5693
+  },
+  {
+   "at": 133,
+   "kind": "pr",
+   "task": 1,
+   "title": "Pull request #5",
+   "text": "https://github.com/abhigyan24-ops/shop-test/pull/5",
+   "calls": 3,
+   "tokens": 5693
+  },
+  {
+   "at": 133,
+   "kind": "status",
+   "task": 1,
+   "title": "Waiting for you",
+   "text": "PR #5 is ready for you, because automatic merging is off.",
+   "calls": 3,
+   "tokens": 5693
+  },
+  {
+   "at": 175,
+   "kind": "status",
+   "task": 1,
+   "title": "Merged by you",
+   "text": "",
+   "calls": 3,
+   "tokens": 5693
+  },
+  {
+   "at": 184,
+   "kind": "tests",
+   "task": 2,
+   "title": "The default branch passes its tests",
+   "text": "ALL TESTS PASSED (Zero failures across 2 test files):\n\n=== pytest ===\n.............                                                            [100%]\n13 passed in 0.20s",
+   "calls": 3,
+   "tokens": 5693
+  },
+  {
+   "at": 186,
+   "kind": "read",
+   "task": 2,
+   "title": "Read 4 of 4 files",
+   "text": "README.md\ncart.py\ntest_cart.py\ntests/test_receipt.py",
+   "calls": 3,
+   "tokens": 5693
+  },
+  {
+   "at": 192,
+   "kind": "problem",
+   "task": 2,
+   "title": "Technical writer (groq/openai/gpt-oss-20b) gave an unusable answer",
+   "text": "No code block names its file. Start every block with ```language path/to/file.\n\nI added a concise code example to the README that demonstrates creating a `Cart`, adding items, calling `receipt()`, and shows the expected formatted output.\n\n```markdown\n# shop-test\n\nA small shopping cart, used to try out Orchestrator.\n\n## Discount Codes\n\nYou can apply discount codes to the cart using `apply_discount(code)`:\n\n- **`SAVE10`**: Takes 10% off the cart total.\n- **`SAVE25`**: Takes 25% off the cart total, but only when the cart total is 100 or more.\n- Unknown codes raise a `ValueError`.\n\n## Receipts\n\n`cart.receipt()` returns a formatted receipt. Items are listed with their\nquantity and line total, a discount line appears only when a discount is\napplied, and the final total is always shown:\n\n```python\ncart = Cart()\ncart.add(\"pen\", 2.5, 2)\ncart.apply_discount(\"SAVE10\")\nprint(cart.receipt())\n# pen x2: $5.00\n# Discount (SAVE10): -$0.50\n# Total: $4.50\n```\n\n## Example\n\nBelow is a quick example that creates a cart, adds several items, and prints the receipt:\n\n```python\ncart = Cart()\ncart.add(\"book\", 10, 2)\ncart.add(\"pen\", 2, 5)\nprint(cart.receipt())\n# book x2: $20.00\n# pen x5: $10.00\n# Total: $30.00\n```\n```",
+   "calls": 6,
+   "tokens": 11790
+  },
+  {
+   "at": 193,
+   "kind": "plan",
+   "task": 2,
+   "title": "opencode started to work",
+   "text": "",
+   "calls": 6,
+   "tokens": 11790
+  },
+  {
+   "at": 223,
+   "kind": "code",
+   "task": 2,
+   "title": "opencode (opencode/deepseek-v4.1-flash-free) changed 1 file",
+   "text": "--- a/README.md\n+++ b/README.md\n@@ -16,7 +16,9 @@\n quantity and line total, a discount line appears only when a discount is\n applied, and the final total is always shown:\n \n-```python\n+```python example.py\n+from cart import Cart\n+\n cart = Cart()\n cart.add(\"pen\", 2.5, 2)\n cart.apply_discount(\"SAVE10\")",
+   "calls": 7,
+   "tokens": 11790
+  },
+  {
+   "at": 228,
+   "kind": "tests",
+   "task": 2,
+   "title": "Tests passed",
+   "text": "ALL TESTS PASSED (Zero failures across 2 test files):\n\n=== pytest ===\n.............                                                            [100%]\n13 passed in 0.20s",
+   "calls": 7,
+   "tokens": 11790
+  },
+  {
+   "at": 229,
+   "kind": "review",
+   "task": 2,
+   "title": "Code reviewer (groq/openai/gpt-oss-120b) approved",
+   "text": "The README now includes a code snippet that creates a Cart, adds items, applies a discount, calls receipt(), and shows the expected formatted output, satisfying the task requirements.",
+   "calls": 8,
+   "tokens": 13023
+  },
+  {
+   "at": 234,
+   "kind": "pr",
+   "task": 2,
+   "title": "Pull request #6",
+   "text": "https://github.com/abhigyan24-ops/shop-test/pull/6",
+   "calls": 8,
+   "tokens": 13023
+  },
+  {
+   "at": 234,
+   "kind": "status",
+   "task": 2,
+   "title": "Waiting for you",
+   "text": "PR #6 is ready for you, because automatic merging is off.",
+   "calls": 8,
+   "tokens": 13023
+  },
+  {
+   "at": 268,
+   "kind": "status",
+   "task": 2,
+   "title": "Merged by you",
+   "text": "",
+   "calls": 8,
+   "tokens": 13023
+  }
+ ],
+ "calls": 8,
+ "tokens": 13023,
+ "models": [
+  "gemini/gemini-3.1-flash-lite",
+  "groq/openai/gpt-oss-120b",
+  "groq/openai/gpt-oss-20b",
+  "mistral/mistral-small-2603",
+  "opencode/opencode/deepseek-v4.1-flash-free",
+  "openrouter/google/gemma-4-26b-a4b-it:free"
+ ]
+}
