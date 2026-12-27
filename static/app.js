@@ -18,6 +18,26 @@ function h(tag, props = {}, ...children) {
     return el;
 }
 
+const ICONS = {
+    wait: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6.200V10l2.600 1.600',
+    work: 'M10 3a7 7 0 1 1-7 7',
+    ask: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6.500v4.200M10 13.400v.1',
+    bad: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM7.700 7.700l4.600 4.600M12.300 7.700l-4.600 4.600',
+    good: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM7 10.200l2.100 2.100L13.200 8',
+    close: 'M5.500 5.500l9 9M14.500 5.500l-9 9',
+};
+function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS(svg.namespaceURI, 'path');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', ICONS[name]);
+    svg.append(path);
+    return svg;
+}
+// Grey shapes in the place of content that is still on its way.
+const bones = (n = 5) => h('div', { class: 'bones', 'aria-hidden': 'true' }, Array.from({ length: n }, () => h('i')));
+
 // Only web addresses become links. A stored "javascript:" address stays plain text.
 function link(url, text) {
     return /^https?:\/\//.test(url || '') ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text || url) : h('span', {}, text || url || '');
@@ -46,10 +66,14 @@ const post = (path, body = {}) => api(path, { method: 'POST', body });
 
 let toastTimer;
 function toast(text, bad = false) {
-    $('toast').textContent = text;
-    $('toast').className = `toast shown${bad ? ' bad' : ''}`;
+    const box = $('toast');
+    // Shown again each time, so it is always above an open task or form.
+    if (box.matches(':popover-open')) box.hidePopover();
+    box.textContent = text;
+    box.className = `toast${bad ? ' bad' : ''}`;
+    box.showPopover();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { $('toast').className = 'toast'; }, bad ? 8000 : 4000);
+    toastTimer = setTimeout(() => box.hidePopover(), bad ? 8000 : 4000);
 }
 
 // Runs an action behind a button: no double clicks, and errors are shown.
@@ -57,12 +81,16 @@ function run(action, done) {
     return async event => {
         const button = event.currentTarget;
         button.disabled = true;
+        // Only a slow answer shows that it is working, so quick ones do not flicker.
+        const slow = setTimeout(() => button.setAttribute('aria-busy', 'true'), 250);
         try {
             await action();
             if (done) toast(done);
         } catch (e) {
             toast(e.message, true);
         } finally {
+            clearTimeout(slow);
+            button.removeAttribute('aria-busy');
             button.disabled = false;
         }
     };
@@ -91,6 +119,7 @@ const STATUS = {
     pending: 'Needs your decision', failed: 'Failed', tests_failed: 'Not good enough yet', stalled: 'No sign of life',
     done: 'Done', cancelled: 'Cancelled',
 };
+const SIGN = { in_progress: 'work', pending: 'ask', failed: 'bad', tests_failed: 'bad', stalled: 'bad', cancelled: 'bad', done: 'good' };
 const DEVELOPER = {
     frontend: 'frontend', ui: 'frontend', css: 'frontend', html: 'frontend', design: 'frontend', backend: 'backend', api: 'backend', server: 'backend',
     database: 'database', db: 'database', sql: 'database', migration: 'database', cloud: 'cloud', infra: 'cloud', devops: 'cloud', ci: 'cloud', deployment: 'cloud',
@@ -111,14 +140,16 @@ const visible = () => board.tasks.filter(t => !project || t.project_id === proje
 
 // ---- Board ----
 
-function seat(role) {
-    const work = board.at_work.filter(w => w.role === role.key);
-    const task = work.length && board.tasks.find(t => t.id === work[0].task_id);
-    return h('li', { class: `seat${work.length ? ' busy' : ''}`, 'data-dev': role.key, title: role.job },
-        h('strong', {}, role.title),
-        work.length
-            ? h('span', {}, shortModel(work[0].model), task && ` on #${task.id}`, work.length > 1 && ` and ${work.length - 1} more`)
-            : h('span', {}, 'free'));
+// Who is busy, and only the number of the others: a list of free roles says nothing.
+function crew() {
+    const busy = roles.map(role => [role, board.at_work.filter(w => w.role === role.key)]).filter(([, work]) => work.length), free = roles.length - busy.length;
+    return h('section', { class: 'crew', 'aria-label': 'The team right now' },
+        h('ul', {}, busy.map(([role, work]) => {
+            const task = board.tasks.find(t => t.id === work[0].task_id);
+            return h('li', { 'data-dev': role.key, title: role.job }, h('i', { class: 'dot' }), h('span', {}, h('strong', {}, role.title), ` ${shortModel(work[0].model)}`,
+                task && ` on #${task.id}`, work.length > 1 && ` and ${work.length - 1} more`));
+        })),
+        h('span', {}, busy.length ? `${free} more are free` : `All ${roles.length} team members are free`, !board.swarm_enabled && '. The team is switched off'));
 }
 
 function strip(t) {
@@ -131,11 +162,10 @@ function strip(t) {
     if (working && board.latest[t.id]) line = board.latest[t.id].message;
     if (t.status === 'blocked' && open.length) line = `Waits for ${open.map(id => '#' + id).join(', ')}`;
     return h('li', {},
-        h('button', { class: `strip ${t.status}`, 'data-dev': developer(t.category), onclick: () => showTask(t.id) },
-            h('span', { class: 'number' }, `#${t.id}`),
+        h('button', { class: `strip ${t.status}`, 'data-dev': developer(t.category), 'data-task': t.id, style: `--name:task-${t.id}`, onclick: () => showTask(t.id) },
             h('span', { class: 'title' }, t.title),
-            h('span', { class: 'line' }, line),
-            h('span', { class: 'time' }, ago(t.updated_at || t.created_at))));
+            h('span', { class: 'now' }, icon(SIGN[t.status] || 'wait'), h('span', {}, line)),
+            h('span', { class: 'meta' }, h('i', { class: 'dot' }), `#${t.id}`, h('time', {}, ago(t.updated_at || t.created_at)))));
 }
 
 // Tasks from left to right in the order they have to happen, with a line to each task that waits for them.
@@ -169,7 +199,7 @@ function map(tasks) {
     }
     return h('div', { class: 'map', tabindex: 0, role: 'region', 'aria-label': 'Order of the tasks' }, h('div', { style: `width:${width}px;height:${height}px` }, svg,
         tasks.map(t => h('button', {
-            class: `node ${t.status}`, 'data-dev': developer(t.category), style: `left:${at.get(t.id)[0]}px;top:${at.get(t.id)[1]}px`,
+            class: `node ${t.status}`, 'data-task': t.id, style: `left:${at.get(t.id)[0]}px;top:${at.get(t.id)[1]}px`,
             title: t.title, onclick: () => showTask(t.id),
         }, h('b', {}, `#${t.id} ${t.title}`), h('span', {}, STATUS[t.status] || t.status)))));
 }
@@ -181,17 +211,18 @@ function drawBoard() {
     const setView = name => () => { view = name; localStorage.setItem('view', name); draw(); };
 
     const parts = [
-        h('section', { 'aria-label': 'The team right now' }, h('ul', { class: 'bench' }, roles.map(seat))),
-        h('div', { class: 'tools' },
-            h('button', { class: 'primary', onclick: newPlan }, 'Plan a feature'),
+        h('div', { class: 'heading' }, h('h2', {}, 'Board'), h('div', { class: 'tools' },
+            stopped && h('button', { class: 'quiet', onclick: run(() => post('/tasks/retry_failed'), 'Stopped tasks are back in the queue.') }, 'Retry stopped tasks'),
             h('button', { onclick: taskForm }, 'Add one task'),
-            stopped && h('button', { onclick: run(() => post('/tasks/retry_failed'), 'Stopped tasks are back in the queue.') }, 'Retry stopped tasks'),
-            h('span', { class: 'gap' }),
+            h('button', { class: 'primary', onclick: newPlan }, 'Plan a feature'))),
+        crew(),
+        h('div', { class: 'tools bar' },
+            h('div', { class: 'choice', role: 'group', 'aria-label': 'View' },
+                h('button', { 'aria-pressed': String(view === 'bays'), onclick: setView('bays') }, 'Columns'),
+                h('button', { 'aria-pressed': String(view === 'map'), onclick: setView('map') }, 'Order')),
             projects.length > 1 && h('select', { 'aria-label': 'Project', onchange: e => { project = e.target.value; localStorage.setItem('project', project); draw(); } },
                 h('option', { value: '' }, 'All projects'), projects.map(p => h('option', { value: p, selected: p === project }, p))),
-            h('div', { class: 'choice', role: 'group', 'aria-label': 'View' },
-                h('button', { 'aria-pressed': String(view === 'bays'), onclick: setView('bays') }, 'Bays'),
-                h('button', { 'aria-pressed': String(view === 'map'), onclick: setView('map') }, 'Order')),
+            h('span', { class: 'gap' }),
             h('label', { class: 'check' },
                 h('input', { type: 'checkbox', checked: board.auto_merge, onchange: async e => {
                     try { await post('/swarm/auto_merge', { enabled: e.target.checked }); } catch (error) { toast(error.message, true); }
@@ -209,7 +240,7 @@ function drawBoard() {
             const mine = tasks.filter(t => statuses.includes(t.status));
             if (name === 'Finished') mine.sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
             return h('section', { class: `bay${name === 'Needs you' && mine.length ? ' calls' : ''}` },
-                h('h2', {}, name, ' ', h('span', {}, mine.length || '')),
+                h('h2', {}, name, ' ', mine.length > 0 && h('span', {}, mine.length)),
                 mine.length ? h('ul', {}, mine.slice(0, 40).map(strip)) : h('p', {}, empty),
                 mine.length > 40 && h('p', {}, `And ${mine.length - 40} more.`));
         })));
@@ -233,8 +264,19 @@ const taskInAddress = () => place()[0] === 'task' && /^\d{1,9}$/.test(place()[1]
 async function showTask(id) {
     openTask = id;
     history.replaceState(null, '', `#task/${id}`);
+    const known = board.tasks.find(t => t.id === id), drawer = $('drawer');
+    if (known && !(drawer.open && drawer.dataset.id === String(id))) {
+        // The title is known already, so the task opens at once and the rest follows.
+        drawer.dataset.id = id;
+        drawer.dataset.loading = '';
+        drawer.replaceChildren(taskHead(known), bones());
+        drawer.scrollTop = 0;
+        if (!drawer.open) drawer.showModal();
+    }
     await drawTask();
 }
+const taskHead = t => h('header', {}, h('h2', { id: 'drawer-title' }, h('span', {}, `#${t.id}`), ` ${t.title}`),
+    h('button', { class: 'quiet close', 'data-focus': 'close', 'aria-label': 'Close', onclick: () => $('drawer').close() }, icon('close')));
 
 function closeTask() {
     openTask = null;
@@ -256,7 +298,7 @@ async function drawTask() {
         if (openTask !== id) return;
         toast(e.message, true);
         // A task that is already on the screen stays there. Another one must not stay under the wrong address.
-        if (!$('drawer').open || $('drawer').dataset.id !== String(id)) closeTask();
+        if (!$('drawer').open || $('drawer').dataset.id !== String(id) || 'loading' in $('drawer').dataset) closeTask();
         return;
     }
     if (openTask !== id) return;
@@ -275,11 +317,11 @@ async function drawTask() {
     const tokens = calls.reduce((sum, c) => sum + c.prompt_tokens + c.completion_tokens, 0);
 
     drawer.dataset.id = id;
+    delete drawer.dataset.loading;
     drawer.replaceChildren(...[
-        h('header', { 'data-dev': developer(t.category) },
-            h('h2', { id: 'drawer-title' }, `#${t.id} ${t.title}`),
-            h('button', { class: 'quiet', 'data-focus': 'close', 'aria-label': 'Close', onclick: () => drawer.close() }, 'Close')),
-        h('p', { class: `state ${t.status}` }, STATUS[t.status] || t.status, t.assigned_tool && t.status === 'in_progress' && `, with ${t.assigned_tool === 'swarm' ? 'the team' : t.assigned_tool}`),
+        taskHead(t),
+        h('p', { class: 'facts' }, h('span', { class: `state ${t.status}` }, STATUS[t.status] || t.status, t.assigned_tool && t.status === 'in_progress' && `, with ${t.assigned_tool === 'swarm' ? 'the team' : t.assigned_tool}`),
+            h('span', { 'data-dev': developer(t.category) }, h('i', { class: 'dot' }), roleTitle(developer(t.category)))),
         stopped && t.result_summary && h('p', { class: 'reason' }, t.result_summary.slice(0, 1200)),
         h('div', { class: 'tools' },
             t.status === 'pending' && t.pr_url && act('merge', 'Merge it', 'Merged.', true),
@@ -455,16 +497,16 @@ function draftView(plan) {
     }
     return [
         h('h2', {}, plan.approved_at ? 'What you approved' : `Draft with ${plural(tasks.length, 'task')}`),
-        h('ol', {}, tasks.map((t, i) => h('li', { 'data-dev': developer(t.category) },
+        h('ol', { class: 'panel' }, tasks.map((t, i) => h('li', { 'data-dev': developer(t.category) },
             h('h3', {}, `${i + 1}. ${t.title}`),
-            h('p', { class: 'facts' }, roleTitle(developer(t.category)), `, ${DIFFICULTY[t.complexity_score - 1][1].toLowerCase()}`,
-                t.depends_on.length > 0 && `. Builds on ${t.depends_on.map(k => number.get(k)).sort((a, b) => a - b).join(', ')}`),
+            h('p', { class: 'facts' }, h('span', {}, h('i', { class: 'dot' }), roleTitle(developer(t.category))), h('span', {}, DIFFICULTY[t.complexity_score - 1][1]),
+                t.depends_on.length > 0 && h('span', {}, `Builds on ${t.depends_on.map(k => number.get(k)).sort((a, b) => a - b).join(', ')}`)),
             t.brief && h('p', { class: 'long' }, t.brief),
             t.acceptance_criteria && h('details', { open: true }, h('summary', {}, 'Done when'), h('p', { class: 'long' }, t.acceptance_criteria)),
             !plan.approved_at && h('div', { class: 'tools' },
                 h('button', { 'data-focus': `edit ${t.key}`, 'aria-label': `Edit: ${t.title}`, disabled: locked, onclick: () => draftForm(t) }, 'Edit'),
                 move(t, 'up', 'Up', i - 1), move(t, 'down', 'Down', i),
-                h('button', { 'data-focus': `remove ${t.key}`, 'aria-label': `Remove: ${t.title}`, disabled: locked, onclick: keep(() => saveDraft(tasks.filter(x => x !== t))) }, 'Remove'))))),
+                h('button', { 'data-focus': `remove ${t.key}`, class: 'quiet', 'aria-label': `Remove: ${t.title}`, disabled: locked, onclick: keep(() => saveDraft(tasks.filter(x => x !== t))) }, 'Remove'))))),
         !plan.approved_at && h('div', { class: 'tools' }, h('button', { 'data-focus': 'add', disabled: locked, onclick: () => draftForm(null) }, 'Add a task yourself')),
         !plan.approved_at && h('div', { class: 'approve' },
             h('p', {}, board.swarm_enabled ? 'The team is on, so it starts as soon as you approve.' : 'After you approve, the tasks wait on the board until you switch the team on.'),
@@ -517,9 +559,9 @@ async function drawTeam() {
     return [
         h('div', { class: 'heading' }, h('h2', {}, 'Who does what'),
             h('p', {}, 'Each role prefers other models, so the free quotas are used side by side. The order changes with results, limits and how much of today\'s quota is left.')),
-        h('ul', { class: 'cards' }, team.map(r => h('li', { 'data-dev': r.key },
-            h('h3', {}, r.title), h('p', {}, r.job, '.', r.small_models && ' Uses small models.'),
-            r.next.length ? h('ol', {}, r.next.map(id => h('li', {}, shortModel(id), ' ', h('small', {}, providers.find(p => p.name === id.split('/')[0])?.label || ''))))
+        h('ul', { class: 'panel team' }, team.map(r => h('li', { 'data-dev': r.key },
+            h('div', {}, h('h3', {}, h('i', { class: 'dot' }), r.title), h('p', {}, r.job, '.', r.small_models && ' Uses small models.')),
+            r.next.length ? h('ol', { class: 'chain', 'aria-label': 'Models in the order they are asked' }, r.next.map(id => h('li', {}, shortModel(id), ' ', h('small', {}, providers.find(p => p.name === id.split('/')[0])?.label || ''))))
                 : h('p', { class: 'error' }, 'No model is free right now.')))),
         h('div', { class: 'heading' }, h('h2', {}, 'Models'),
             h('button', { onclick: run(async () => { await post('/models/refresh'); await draw(); }, 'Looked up the models again.') }, 'Look for new models')),
@@ -556,17 +598,18 @@ async function drawScores() {
     return [
         h('div', { class: 'heading' }, h('h2', {}, 'Who solves the most'),
             h('p', {}, `Everybody gets the same ${tasks.length} coding tasks and one try. Hidden tests decide, not another model. A lead of one or two tasks can be luck.`)),
-        h('ol', { class: 'scores' }, rows.map(row => {
+        h('ol', { class: 'panel scores' }, rows.map(row => {
             const measured = Object.keys(row.results).length;
             return h('li', {},
-                h('h3', {}, named(row)), h('p', { class: 'total' }, h('b', {}, row.solved), ` of ${measured} solved`),
-                h('p', {}, row.kind === 'tool' ? 'Coding tool. It may look around and run code.' : 'Model alone, with one answer.', row.kind === 'tool' ? row.model && ` Uses ${shortModel(row.model)}.` : ` Reached through ${row.model.split('/')[0]}.`,
-                    ` Usually ${duration(row.seconds)} per task.`, measured < tasks.length && ` ${plural(tasks.length - measured, 'task')} not measured yet.`),
+                h('div', {}, h('h3', {}, named(row)),
+                    h('p', { class: 'about' }, row.kind === 'tool' ? 'Coding tool. It may look around and run code.' : 'Model alone, with one answer.', row.kind === 'tool' ? row.model && ` Uses ${shortModel(row.model)}.` : ` Reached through ${row.model.split('/')[0]}.`,
+                        ` Usually ${duration(row.seconds)} per task.`, measured < tasks.length && ` ${plural(tasks.length - measured, 'task')} not measured yet.`)),
                 h('dl', {}, LEVELS.filter(([level]) => of(row, level).length).map(([level, name]) => {
                     const mine = of(row, level), solved = mine.filter(t => row.results[t.name].solved).length;
-                    return h('div', {}, h('dt', {}, name), h('dd', {}, `${solved} of ${mine.length}`),
-                        h('span', { class: 'marks', 'aria-hidden': 'true' }, mine.map((_, i) => h('i', { class: i < solved ? 'yes' : '' }))));
-                })));
+                    return h('div', {}, h('dt', {}, `${name} `, h('b', {}, `${solved} of ${mine.length}`)),
+                        h('dd', { class: 'marks', 'aria-hidden': 'true' }, mine.map((_, i) => h('i', { class: i < solved ? 'yes' : '' }))));
+                })),
+                h('p', { class: 'total' }, h('b', {}, `${row.solved} of ${measured}`), h('span', {}, 'solved')));
         })),
         h('div', { class: 'heading' }, h('h2', {}, 'Every task')),
         h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Result of every task' }, h('table', { class: 'results' },
@@ -609,26 +652,26 @@ async function drawKeys() {
     return [
         h('div', { class: 'heading' }, h('h2', {}, 'Access to GitHub'),
             h('p', {}, 'The team needs a token to push branches and open pull requests. Create a fine-grained token for one repository, with read and write access to contents and pull requests.')),
-        h('ul', { class: 'cards' }, h('li', {}, h('h3', {}, 'GitHub token'),
-            github.length ? github.map(k => h('p', { class: 'key' }, k.account_label, remove(k))) : h('p', {}, 'No token yet'),
+        h('ul', { class: 'panel' }, h('li', {}, h('h3', {}, 'GitHub token'),
+            h('div', {}, github.length ? github.map(k => h('p', { class: 'key' }, k.account_label, remove(k))) : h('p', {}, 'No token yet')),
             h('div', { class: 'tools' }, h('button', { onclick: () => keyForm({ name: 'GitHub PAT', label: 'GitHub' }, github) }, github.length ? 'Replace token' : 'Add token'),
                 link('https://github.com/settings/personal-access-tokens/new', 'Create a token')))),
         h('div', { class: 'heading' }, h('h2', {}, 'Keys for the models'),
             h('p', {}, 'Every provider here has free models. The more keys the team has, the longer the free quota lasts. Keys are stored encrypted and never shown again.')),
         h('p', { class: 'warning' }, 'Some free plans may use what you send to train their models. Read the terms of a provider before you use it on private code.'),
-        h('ul', { class: 'cards' }, providers.filter(p => p.name !== 'ollama' || p.models.length).map(p => {
+        h('ul', { class: 'panel' }, providers.filter(p => p.name !== 'ollama' || p.models.length).map(p => {
             const mine = keys.filter(k => k.tool_name === p.name);
-            return h('li', {}, h('h3', {}, p.label),
-                h('p', { class: p.problem ? 'error' : '' }, p.problem || (p.models.length ? `${plural(p.models.length, 'model')} ready` : p.has_key ? 'No models found' : 'No key yet')),
-                mine.map(k => h('p', { class: 'key' }, k.account_label, remove(k))),
-                p.has_key && !mine.length && p.name !== 'ollama' && h('p', {}, 'The key comes from the server settings.'),
+            return h('li', {}, h('div', {}, h('h3', {}, p.label),
+                h('p', { class: p.problem ? 'error' : '' }, p.problem || (p.models.length ? `${plural(p.models.length, 'model')} ready` : p.has_key ? 'No models found' : 'No key yet'))),
+                h('div', {}, mine.map(k => h('p', { class: 'key' }, k.account_label, remove(k))),
+                p.has_key && !mine.length && p.name !== 'ollama' && h('p', {}, 'The key comes from the server settings.')),
                 p.name !== 'ollama' && h('div', { class: 'tools' }, h('button', { onclick: () => keyForm(p, mine) }, p.has_key ? 'Replace key' : 'Add key'), link(p.signup, 'Get a free key')));
         })),
         h('div', { class: 'heading' }, h('h2', {}, 'Coding tools on your computer'), h('button', { onclick: runnerForm }, 'Connect a computer'),
             h('p', {}, 'Tools such as OpenCode can write code for the team while your computer is on. Every change still goes through the same tests and the same review. When no computer is there, the free models do the work.')),
-        runners.length > 0 && h('ul', { class: 'cards' }, runners.map(r => h('li', {}, h('h3', {}, r.name),
-            h('p', {}, r.task_id ? `${r.tool} works on task #${r.task_id}` : r.online ? 'Connected, waits for work' : 'Not connected right now'),
-            r.tools.map(t => h('p', { class: t.rests_for ? 'error' : '' }, `${t.name}, uses ${shortModel(t.model)}`, t.rests_for > 0 && `. ${t.reason}, so it rests for ${plural(Math.ceil(t.rests_for / 60), 'minute')}`)),
+        runners.length > 0 && h('ul', { class: 'panel' }, runners.map(r => h('li', {}, h('div', {}, h('h3', {}, r.name),
+            h('p', {}, r.task_id ? `${r.tool} works on task #${r.task_id}` : r.online ? 'Connected, waits for work' : 'Not connected right now')),
+            h('div', {}, r.tools.map(t => h('p', { class: t.rests_for ? 'error' : '' }, `${t.name}, uses ${shortModel(t.model)}`, t.rests_for > 0 && `. ${t.reason}, so it rests for ${plural(Math.ceil(t.rests_for / 60), 'minute')}`))),
             h('div', { class: 'tools' }, h('button', { 'aria-label': `Disconnect ${r.name}`, onclick: run(async () => {
                 if (!confirm(`Disconnect "${r.name}"? Its key stops working.`)) return;
                 await api(`/runners/${r.id}`, { method: 'DELETE' });
@@ -758,25 +801,54 @@ function showRunnerKey(key) {
 
 const PAGES = { board: drawBoard, plan: drawPlan, team: drawTeam, scores: drawScores, keys: drawKeys, connect: drawConnect };
 const place = () => location.hash.slice(1).split('/');
-let drawing = 0;
+let drawing = 0, shown = null;
 
-async function draw() {
-    const mine = ++drawing, name = PAGES[place()[0]] ? place()[0] : 'board';
+// Changes the page softly. Behind an open task or form it happens at once, because moving parts would lie above it.
+async function swap(change, moving = false) {
+    if (!document.startViewTransition || document.hidden || document.querySelector('dialog[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
+    document.documentElement.classList.toggle('moving', moving);
+    const step = document.startViewTransition(change);
+    step.ready.catch(() => {});
+    step.finished.catch(() => {}).finally(() => { if (!document.activeViewTransition) document.documentElement.classList.remove('moving'); });
+    await step.updateCallbackDone;
+}
+
+async function draw(moving = null) {
+    const mine = ++drawing, name = PAGES[place()[0]] ? place()[0] : 'board', page = $('page');
+    const address = name === 'plan' ? place().join('/') : name, fresh = shown !== address;
     for (const a of document.querySelectorAll('nav a')) {
         if (a.hash === '#' + (name === 'plan' ? 'board' : name)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     }
     $('swarm').setAttribute('aria-checked', String(board.swarm_enabled));
     $('swarm').textContent = board.swarm_enabled ? 'Team is on' : 'Team is off';
-    try {
-        const content = await PAGES[name]();
+    const show = parts => {
         if (mine !== drawing) return;
-        const page = $('page'), before = document.activeElement, index = page.contains(before) ? [...page.querySelectorAll('button, select, input')].indexOf(before) : -1;
+        const before = document.activeElement, index = !fresh && page.contains(before) ? [...page.querySelectorAll('button, select, input')].indexOf(before) : -1;
         const left = page.querySelector('.map')?.scrollLeft;
-        page.replaceChildren(...[content].flat(3).filter(Boolean));
+        page.replaceChildren(...[parts].flat(3).filter(Boolean));
+        page.removeAttribute('aria-busy');
+        shown = address;
+        if (fresh) window.scrollTo(0, 0);
         if (index >= 0) page.querySelectorAll('button, select, input')[index]?.focus({ preventScroll: true });
         if (left && page.querySelector('.map')) page.querySelector('.map').scrollLeft = left;
+    };
+    // A page that needs longer shows its shape, so a click always has an answer.
+    const wait = fresh && setTimeout(() => {
+        if (mine !== drawing) return;
+        page.setAttribute('aria-busy', 'true');
+        page.replaceChildren(bones(7));
+        window.scrollTo(0, 0);
+    }, 160);
+    try {
+        const content = await PAGES[name]();
+        clearTimeout(wait);
+        if (mine !== drawing) return;
+        if (fresh || moving) await swap(() => show(content), Boolean(moving)); else show(content);
     } catch (e) {
-        toast(e.message, true);
+        clearTimeout(wait);
+        if (mine !== drawing) return;
+        if (!fresh || $('app').hidden) return toast(e.message, true);
+        show(h('div', { class: 'empty' }, h('h2', {}, 'This page could not be loaded'), h('p', {}, e.message), h('button', { onclick: () => { shown = null; draw(); } }, 'Try again')));
     }
 }
 
@@ -789,10 +861,11 @@ async function listen() {
             const next = await api('/board');
             if (mine !== listening) return;
             const changed = next.version !== board.version || !$('offline').hidden;
+            const before = new Map(board.tasks.map(t => [t.id, t.status])), moved = next.tasks.some(t => before.get(t.id) !== t.status);
             board = next;
             $('offline').hidden = true;
             if (changed) {
-                if (['', 'board', 'task'].includes(place()[0])) await draw();
+                if (['', 'board', 'task'].includes(place()[0])) await draw(moved);
                 if (place()[0] === 'plan') await refreshPlan();
                 if (place()[0] === 'keys' && !$('form').open) await draw();
                 if ($('drawer').open) await drawTask();
@@ -806,10 +879,12 @@ async function listen() {
 }
 
 async function start() {
-    board = await api('/board');
-    roles = (await api('/team')).roles;
-    $('login').hidden = true;
+    const [first, team] = await Promise.all([api('/board'), api('/team')]);
+    board = first;
+    roles = team.roles;
+    $('login').hidden = $('boot').hidden = true;
     $('app').hidden = false;
+    shown = null;
     await draw();
     listen();
     await followAddress();
@@ -846,15 +921,21 @@ $('swarm').addEventListener('click', run(async () => {
     toast(on ? 'The team starts working.' : 'The team takes no new tasks. What it is working on now is still finished.');
     await draw();
 }));
-$('drawer').addEventListener('close', () => { if (String(openTask) === $('drawer').dataset.id && !$('drawer').open) closeTask(); });
+$('drawer').addEventListener('close', () => {
+    if (String(openTask) === $('drawer').dataset.id && !$('drawer').open) closeTask();
+    // The board may have been drawn again in the meantime. Then the card has to be found again.
+    if (document.activeElement === document.body || $('drawer').contains(document.activeElement)) document.querySelector(`#page [data-task="${CSS.escape($('drawer').dataset.id || '')}"]`)?.focus({ preventScroll: true });
+});
 $('drawer').addEventListener('click', e => { if (e.target === $('drawer')) $('drawer').close(); });
 window.addEventListener('hashchange', () => {
     if ($('app').hidden) return;   // nobody is signed in yet
     draw();
     $('page').focus({ preventScroll: true });
-    window.scrollTo(0, 0);
     followAddress();
 });
 
-if (token) start().catch(e => { if (token) { $('login').hidden = false; $('login-error').textContent = e.message; } });
-else $('login').hidden = false;
+if (token) {
+    $('boot').hidden = false;
+    setTimeout(() => { $('boot').textContent = 'Still loading. The database may be waking up.'; }, 4000);
+    start().catch(e => { $('boot').hidden = true; if (token) { $('login').hidden = false; $('login-error').textContent = e.message; } });
+} else $('login').hidden = false;
