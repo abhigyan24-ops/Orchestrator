@@ -226,16 +226,39 @@ function diffView(text) {
     }));
 }
 
+// The address names the open task, so it can be linked and survives a reload. It is replaced and not added
+// to the history: Back leaves the page and does not walk through every task that was looked at.
+const taskInAddress = () => place()[0] === 'task' && /^\d{1,9}$/.test(place()[1] || '') ? Number(place()[1]) : null;
+
 async function showTask(id) {
     openTask = id;
+    history.replaceState(null, '', `#task/${id}`);
     await drawTask();
+}
+
+function closeTask() {
+    openTask = null;
+    $('drawer').close();
+    if (place()[0] === 'task') history.replaceState(null, '', '#board');
+}
+
+// Opens or closes the task after the address changed.
+async function followAddress() {
+    const id = taskInAddress();
+    if (id === null) closeTask(); else await showTask(id);
 }
 
 async function drawTask() {
     const id = openTask;
     if (id === null) return;
     let data;
-    try { data = await api(`/tasks/${id}`); } catch (e) { toast(e.message, true); return; }
+    try { data = await api(`/tasks/${id}`); } catch (e) {
+        if (openTask !== id) return;
+        toast(e.message, true);
+        // A task that is already on the screen stays there. Another one must not stay under the wrong address.
+        if (!$('drawer').open || $('drawer').dataset.id !== String(id)) closeTask();
+        return;
+    }
     if (openTask !== id) return;
     const { task: t, events, parents, children, calls } = data, drawer = $('drawer');
     const opened = new Set([...drawer.querySelectorAll('details[open]')].map(d => d.dataset.id));
@@ -769,7 +792,7 @@ async function listen() {
             board = next;
             $('offline').hidden = true;
             if (changed) {
-                if (['', '#board'].includes(location.hash)) await draw();
+                if (['', 'board', 'task'].includes(place()[0])) await draw();
                 if (place()[0] === 'plan') await refreshPlan();
                 if (place()[0] === 'keys' && !$('form').open) await draw();
                 if ($('drawer').open) await drawTask();
@@ -789,6 +812,7 @@ async function start() {
     $('app').hidden = false;
     await draw();
     listen();
+    await followAddress();
 }
 
 function signOut() {
@@ -822,9 +846,15 @@ $('swarm').addEventListener('click', run(async () => {
     toast(on ? 'The team starts working.' : 'The team takes no new tasks. What it is working on now is still finished.');
     await draw();
 }));
-$('drawer').addEventListener('close', () => { if (String(openTask) === $('drawer').dataset.id && !$('drawer').open) openTask = null; });
+$('drawer').addEventListener('close', () => { if (String(openTask) === $('drawer').dataset.id && !$('drawer').open) closeTask(); });
 $('drawer').addEventListener('click', e => { if (e.target === $('drawer')) $('drawer').close(); });
-window.addEventListener('hashchange', () => { draw(); $('page').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => {
+    if ($('app').hidden) return;   // nobody is signed in yet
+    draw();
+    $('page').focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    followAddress();
+});
 
 if (token) start().catch(e => { if (token) { $('login').hidden = false; $('login-error').textContent = e.message; } });
 else $('login').hidden = false;
