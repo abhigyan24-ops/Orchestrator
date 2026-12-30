@@ -1,48 +1,45 @@
+import html
 import os
 from datetime import datetime, timezone
 import aiohttp
 
 from db.connection import get_connection
 from core import events
-from core.pm_llm import call_llm, parse_json_reply
+from core.pm_llm import NoModelAvailable, call_llm, parse_json_reply
+
+MAX_ALERT = 3500      # Discord and Telegram refuse messages above 4096 characters, and test output is often longer
+
+
+async def _send(channel: str, url: str, payload: dict) -> None:
+    """Deliver one message. An alert that does not arrive is written to the log, without the address, because that is a secret."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.post(url, json=payload) as resp:
+                if resp.status >= 400:
+                    print(f"Sentinel: {channel} refused the alert with {resp.status}: {(await resp.text())[:300]}")
+    except Exception as e:
+        print(f"Sentinel: {channel} could not be reached ({type(e).__name__}).")
+
 
 async def send_sentinel_alert(event_type: str, title: str, details: str):
-    """
-    Sends a notification via configured webhooks (Discord/Telegram) or logs to stdout.
-    """
+    """Write an alert to the server log, and send it to Discord and Telegram if they are set up."""
     discord_url = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
     telegram_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     telegram_chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
-    
-    # Always log to stdout
-    print(f"\n{'!' * 80}")
-    print(f"[SENTINEL ALERT: {event_type.upper()}] {title}")
-    print(f"{details}")
-    print(f"{'!' * 80}\n", flush=True)
 
+    print(f"\n{'!' * 80}\n[SENTINEL ALERT: {event_type.upper()}] {title}\n{details}\n{'!' * 80}\n", flush=True)
+    title = title[:200]
+    if len(details) > MAX_ALERT:
+        # The beginning says what happened, and the end of a test output says why.
+        details = f"{details[:MAX_ALERT // 3]}\n[...]\n{details[-MAX_ALERT * 2 // 3:]}"
     if discord_url:
-        try:
-            payload = {
-                "embeds": [{
-                    "title": f"🚨 Sentinel Alert: {title}",
-                    "description": details,
-                    "color": 15158332 if event_type.lower() == "critical" else 15105570,
-                }]
-            }
-            async with aiohttp.ClientSession() as session:
-                await session.post(discord_url, json=payload)
-        except Exception as e:
-            print(f"Sentinel: Failed to send Discord webhook: {e}")
-
+        await _send("Discord", discord_url, {
+            "embeds": [{"title": title, "description": details, "color": 15158332 if event_type.lower() == "critical" else 15105570}],
+            "allowed_mentions": {"parse": []}})     # model output must not be able to call everybody
     if telegram_token and telegram_chat:
-        try:
-            msg = f"🚨 *Sentinel Alert: {title}*\n\n{details}"
-            url = f"https://api.telegram.org/bot{telegram_token}/sendMessage"
-            payload = {"chat_id": telegram_chat, "text": msg, "parse_mode": "Markdown"}
-            async with aiohttp.ClientSession() as session:
-                await session.post(url, json=payload)
-        except Exception as e:
-            print(f"Sentinel: Failed to send Telegram webhook: {e}")
+        # Test output is full of characters that mean something in Markdown. A single one of them made Telegram refuse the message.
+        await _send("Telegram", f"https://api.telegram.org/bot{telegram_token}/sendMessage", {
+            "chat_id": telegram_chat, "text": f"<b>{html.escape(title)}</b>\n\n{html.escape(details)}", "parse_mode": "HTML"})
 
 
 async def check_stalled_tasks(threshold_minutes: int = None):

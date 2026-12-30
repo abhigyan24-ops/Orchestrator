@@ -72,6 +72,22 @@ def test_endless_output_is_cut_in_the_middle(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_long_alerts_arrive(monkeypatch):
+    sent = {}
+
+    async def send(channel, url, payload):
+        sent[channel] = payload
+
+    monkeypatch.setattr(sentinel, "_send", send)
+    for name in ("DISCORD_WEBHOOK_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        monkeypatch.setenv(name, "x")
+    await sentinel.send_sentinel_alert("critical", "Task #1 was not finished", "The tests failed\n" + "assert <a_b> == *c*\n" * 1000 + "the last line")
+    text = sent["Discord"]["embeds"][0]["description"]
+    assert len(text) < 4096 and text.startswith("The tests failed") and text.endswith("the last line")
+    assert "&lt;a_b&gt;" in sent["Telegram"]["text"] and "<a_b>" not in sent["Telegram"]["text"] and sent["Telegram"]["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
 async def test_qa_runs_pytest_style_tests_and_leaves_the_workspace_alone(tmp_path):
     (tmp_path / "tests").mkdir()
     good = {"tests/test_a.py": "def test_a():\n    assert 1 + 1 == 2\n"}
