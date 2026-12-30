@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from core import pm_llm, sentinel, settings, swarm, task_manager, workers
+from core import pm_llm, progress, sentinel, settings, swarm, task_manager, workers
+from core.edits import apply_changes, parse_changes
+from core.git_agent import Checks, GitHubError, MergeRefused, Unreachable
 from core.models import TaskStatus
 from core.pm_llm import NoModelAvailable, Reply
-from core.router import Model, router
+from core.router import Model, Provider, router
 from tests.local_github import URL, LocalGitHub, git, make_remote, push_files
 
 FILES = {
@@ -27,6 +29,7 @@ def change(body, expected=6):
 
 GOOD, BAD = change("a * b"), change("a + b")
 FIX = "```python app.py\n<<<<<<< SEARCH\ndef mul(a, b):\n    return a + b\n=======\ndef mul(a, b):\n    return a * b\n>>>>>>> REPLACE\n```"
+BRANCH = "swarm/task-1-add-mul"
 YES, NO = '{"status": "APPROVED", "feedback": "fine"}', '{"status": "REJECTED", "feedback": "use a constant"}'
 
 
@@ -61,9 +64,15 @@ def bench(tmp_path, monkeypatch, db_pool):
     monkeypatch.setattr(swarm, "GitAgent", LocalGitHub)
     monkeypatch.setattr(workers, "GitAgent", LocalGitHub)
     monkeypatch.setattr(LocalGitHub, "pulls", {})
+    monkeypatch.setattr(LocalGitHub, "bare", remote)
+    monkeypatch.setattr(LocalGitHub, "checks", [])
+    monkeypatch.setattr(LocalGitHub, "feedback", [])
+    monkeypatch.setattr(swarm, "CHECKS_PAUSE", 0)
+    monkeypatch.setattr(swarm, "FIRST_CHECK_SECONDS", (0, 0))
     monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 2)
     monkeypatch.setattr(router, "_loaded_at", float("inf"))
-    monkeypatch.setattr(router, "providers", {"test": None})
+    monkeypatch.setattr(router, "providers", {"test": Provider("test", "Test", (), (), "", models=[Model("test", "glm-1")])})
+    monkeypatch.setattr(router, "_resting", {})
     monkeypatch.setattr(router, "prompt_budget", lambda: 20_000)
 
     async def alert(*args):
@@ -87,10 +96,30 @@ def bench(tmp_path, monkeypatch, db_pool):
             await swarm.execute_task_with_swarm(*claimed)
             return await task_manager.get_task(task.id)
 
+        async def go_on(self, task_id):
+            """What the watchdog and the next free worker do."""
+            await task_manager.retry_waiting_tasks("p")
+            claimed = await task_manager.claim_for_swarm()
+            assert claimed and claimed[0] == task_id
+            await swarm.execute_task_with_swarm(*claimed)
+            return await task_manager.get_task(task_id)
+
         def show(self, path, ref="main"):
             return git("show", f"{ref}:{path}", cwd=remote)
 
+        def push_to_the_pull_request(self):
+            """What a colleague would do who works on the team's branch."""
+            work = tmp_path / f"colleague{len(list(tmp_path.glob('colleague*')))}"
+            git("clone", "-b", BRANCH, str(remote), str(work), cwd=tmp_path)
+            (work / "notes.py").write_text("n = 1\n", newline="\n")
+            for args in (["add", "-A"], ["-c", "user.name=c", "-c", "user.email=c@example.com", "commit", "-m", "note"], ["push", "origin", BRANCH]):
+                git(*args, cwd=work)
+
     return Bench()
+
+
+async def no_quota():
+    raise NoModelAvailable("limit", temporary=True)
 
 
 async def kinds(task_id):
@@ -160,15 +189,545 @@ async def test_work_of_other_people_is_kept_and_tested_again(bench):
 
 
 @pytest.mark.asyncio
-async def test_a_conflict_goes_to_a_person(bench):
+async def test_after_a_conflict_the_change_is_made_again_on_the_newest_code(bench):
     async def somebody_pushes():
         push_files(bench.folder, bench.bare, {"app.py": "def add(a, b):\n    return b + a\n"}, "other")
         return YES
 
+    bench.play([GOOD, GOOD.replace("return a + b", "return b + a")], [somebody_pushes, YES])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert "return b + a" in bench.show("app.py") and "return a * b" in bench.show("app.py")
+    again = bench.models.prompts["developer"][1]
+    assert "=== app.py ===\ndef add(a, b):\n    return b + a" in again and "+def mul(a, b):" in again      # the newest file, and the old change
+
+
+@pytest.mark.asyncio
+async def test_a_conflict_after_the_last_attempt_goes_to_a_person(bench, monkeypatch):
+    async def somebody_pushes():
+        push_files(bench.folder, bench.bare, {"app.py": "def add(a, b):\n    return b + a\n"}, "other")
+        return YES
+
+    monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 1)
     bench.play([GOOD], [somebody_pushes])
     task = await bench.run()
     assert task.status == TaskStatus.PENDING and "conflicts" in task.result_summary
     assert "mul" not in bench.show("app.py")
+
+
+# ---- Work that was interrupted ----
+
+@pytest.mark.asyncio
+async def test_a_repair_that_ran_out_of_quota_goes_on_with_the_last_version(bench):
+    bench.play([BAD, no_quota, FIX])
+    task = await bench.run()
+    assert task.status == TaskStatus.WAITING_QUOTA
+    push_files(bench.folder, bench.bare, {"other.py": "x = 1\n"}, "other")        # the default branch moves in the meantime
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert bench.models.roles == ["backend", "analyst", "fixer", "fixer", "reviewer"]        # nothing was written or analysed twice
+    last = bench.models.prompts["developer"][2]
+    assert "def mul(a, b):\n    return a + b" in last and "It adds instead of multiplying." in last
+    assert bench.show("other.py") == "x = 1" and "return a * b" in bench.show("app.py")
+    assert await progress.load(task.id) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_task_stays_away_until_there_is_quota(bench):
+    bench.play([no_quota, GOOD])
+    task = await bench.run()
+    router.rest("test/glm-1", 600, "limit")
+    assert await task_manager.retry_waiting_tasks("p") == 0 and (await task_manager.get_task(task.id)).status == TaskStatus.WAITING_QUOTA
+    router.rest("test/glm-1", 0, "")
+    assert (await bench.go_on(task.id)).status == TaskStatus.DONE
+
+
+@pytest.mark.asyncio
+async def test_a_finished_change_that_conflicts_later_gets_one_more_attempt(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 1)
+    bench.play([GOOD, GOOD.replace("return a + b", "return b + a")], [no_quota, YES])
+    task = await bench.run()
+    push_files(bench.folder, bench.bare, {"app.py": "def add(a, b):\n    return b + a\n"}, "other")
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert bench.models.roles == ["backend", "reviewer", "backend", "reviewer"]
+
+
+@pytest.mark.asyncio
+async def test_a_finished_change_waits_for_a_reviewer_with_quota(bench):
+    bench.play([GOOD], [no_quota, YES])
+    task = await bench.run()
+    assert task.status == TaskStatus.WAITING_QUOTA
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert bench.models.roles == ["backend", "reviewer", "reviewer"]
+
+
+@pytest.mark.asyncio
+async def test_when_no_reviewer_ever_has_quota_a_person_decides(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "MAX_WAITS", 1)
+    bench.play([GOOD], [no_quota, no_quota])
+    task = await bench.run()
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and "no second model reviewed it" in task.result_summary
+
+
+@pytest.mark.asyncio
+async def test_saved_work_that_conflicts_is_made_again(bench):
+    bench.play([BAD, no_quota, GOOD.replace("return a + b", "return b + a")])
+    task = await bench.run()
+    push_files(bench.folder, bench.bare, {"app.py": "def add(a, b):\n    return b + a\n"}, "other")
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert bench.models.roles == ["backend", "analyst", "fixer", "backend", "reviewer"]
+    again = bench.models.prompts["developer"][2]
+    assert "return b + a" in again and "+    return a + b" in again and "It adds instead of multiplying." in again
+
+
+@pytest.mark.asyncio
+async def test_broken_saved_work_does_not_stop_the_task(bench):
+    bench.play([no_quota, GOOD])
+    task = await bench.run()
+    async with task_manager.transaction() as c:
+        await progress.put(task.id, {"files": {"../../evil": "x"}, "base": "none"}, c)
+    assert (await bench.go_on(task.id)).status == TaskStatus.DONE
+
+
+@pytest.mark.asyncio
+async def test_a_failed_push_does_not_throw_the_work_away(bench, monkeypatch):
+    real = LocalGitHub.push_branch
+
+    async def broken(self, branch, known=""):
+        raise RuntimeError("git push failed: the connection was reset")
+
+    monkeypatch.setattr(LocalGitHub, "push_branch", broken)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.FAILED
+    monkeypatch.setattr(LocalGitHub, "push_branch", real)
+    await task_manager.retry_task(task.id)
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert bench.models.roles.count("backend") == 1
+
+
+@pytest.mark.asyncio
+async def test_the_reason_of_a_failure_survives_an_unusable_answer(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 3)
+    bench.play([BAD, "I would multiply.", FIX])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    last = bench.models.prompts["developer"][2]
+    assert "It adds instead of multiplying." in last and "No code block names its file" in last
+
+
+# ---- What a person wants to be different ----
+
+SQUARE = ("```python app.py\n<<<<<<< SEARCH\ndef mul(a, b):\n=======\ndef square(a):\n    return mul(a, a)\n\n\ndef mul(a, b):\n>>>>>>> REPLACE\n```\n"
+          "```python tests/test_square.py\nfrom app import square\n\n\ndef test_square():\n    assert square(3) == 9\n```")
+
+
+@pytest.mark.asyncio
+async def test_a_person_can_ask_for_a_change_and_the_pull_request_stays(bench):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, SQUARE])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING
+    # Somebody pushes to the pull request as well. That must not get lost.
+    push = BRANCH
+    bench.push_to_the_pull_request()
+
+    await settings.put("auto_merge", True)
+    await task_manager.ask_for_change(task.id, [(None, "Also add square(a).")])
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and "you asked for a change" in task.result_summary     # they want to see it, whatever the switch says
+    assert list(LocalGitHub.pulls) == [1] and "Also add square(a)." in LocalGitHub.pulls[1]["body"]
+    assert "def square" in bench.show("app.py", push) and "return a * b" in bench.show("app.py", push) and bench.show("notes.py", push) == "n = 1"
+    asked = bench.models.prompts["developer"][1]
+    assert "wants something to be different:\nAlso add square(a)." in asked and "def mul(a, b):\n    return a * b" in asked
+    assert "- Also add square(a)." in bench.models.prompts["reviewer"][1] and bench.models.roles == ["backend", "reviewer", "fixer", "reviewer"]
+    assert "mul" not in bench.show("app.py")
+
+
+@pytest.mark.asyncio
+async def test_a_wish_without_a_pull_request_starts_from_the_beginning(bench):
+    bench.play(["Nothing.", "Nothing.", GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.FAILED and not task.pr_url
+    await task_manager.ask_for_change(task.id, [(None, "Use the operator *.")])
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and task.pr_url
+    assert "- Use the operator *." in bench.models.prompts["developer"][2]
+
+
+@pytest.mark.asyncio
+async def test_a_wish_after_the_branch_was_deleted(bench):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, GOOD])
+    task = await bench.run()
+    git("branch", "-D", LocalGitHub.pulls[1]["branch"], cwd=bench.bare)
+    await task_manager.ask_for_change(task.id, [(None, "Again, please.")])
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING, task.result_summary
+    assert bench.models.roles == ["backend", "reviewer", "backend", "reviewer"]
+
+
+@pytest.mark.asyncio
+async def test_a_review_on_github_sends_the_task_back_once(bench):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, SQUARE])
+    task = await bench.run()
+    LocalGitHub.feedback.append(("review 7", "Also add square(a)."))
+    await workers.sync_pull_requests()
+    assert (await task_manager.get_task(task.id)).status == TaskStatus.READY
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and "def square" in bench.show("app.py", LocalGitHub.pulls[1]["branch"])
+    await workers.sync_pull_requests()        # the same review is still there
+    assert (await task_manager.get_task(task.id)).status == TaskStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_what_people_corrected_reaches_the_next_developer(bench):
+    bench.play(["Nothing.", "Nothing."])
+    task = await bench.run()
+    await task_manager.ask_for_change(task.id, [(None, "Never use floats for money.")])
+    await task_manager.cancel_task(task.id)
+    with pytest.raises(ValueError):
+        await task_manager.ask_for_change(task.id, [(None, "Too late.")])
+    push_files(bench.folder, bench.bare, {"AGENTS.md": "Names of functions are short.\n"}, "guide")
+    bench.play([GOOD])
+    assert (await bench.run()).status == TaskStatus.DONE
+    assert "Never use floats for money." in bench.models.prompts["developer"][0] and "(AGENTS.md)\nNames of functions" in bench.models.prompts["developer"][0]
+    assert "floats" not in bench.models.prompts["reviewer"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_fails_leaves_the_good_version_alone(bench):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, FIX.replace("return a + b", "return a * b").replace("    return a * b\n>>>", "    return a - b\n>>>"), "Nothing."])
+    task = await bench.run()
+    good = LocalGitHub.pulls[1]["sha"]
+    await task_manager.ask_for_change(task.id, [(None, "Make it faster.")])
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and "still has the version from before" in task.result_summary
+    assert git("rev-parse", LocalGitHub.pulls[1]["branch"], cwd=bench.bare) == good
+
+
+@pytest.mark.asyncio
+async def test_a_push_during_the_work_is_not_overwritten(bench):
+    await settings.put("auto_merge", False)
+    branch = BRANCH
+
+    async def somebody_pushes():
+        bench.push_to_the_pull_request()
+        return YES
+
+    bench.play([GOOD, SQUARE, SQUARE], [YES, somebody_pushes, YES])
+    task = await bench.run()
+    await task_manager.ask_for_change(task.id, [(None, "Also add square(a).")])
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and "Somebody pushed" in task.result_summary and bench.show("notes.py", branch) == "n = 1"
+    await task_manager.retry_task(task.id)
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and bench.show("notes.py", branch) == "n = 1" and "def square" in bench.show("app.py", branch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [True, False])
+async def test_a_merge_that_conflicts_is_brought_onto_the_newest_code(bench, conflict):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, GOOD.replace("return a + b", "return b + a")])
+    task = await bench.run()
+    push_files(bench.folder, bench.bare, {"app.py": "def add(a, b):\n    return b + a\n"} if conflict else {"other.py": "x = 1\n"}, "other")
+    await settings.put("auto_merge", True)
+    await task_manager.make_it_fit(task.id)
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert "return a * b" in bench.show("app.py") and ("return b + a" in bench.show("app.py")) == conflict
+    assert bench.models.roles == ["backend", "reviewer", *(["backend"] if conflict else []), "reviewer"]     # what fits is only tested and reviewed again
+    assert dict(bench.models.options)["reviewer"]["avoid_family"] == "glm" and list(LocalGitHub.pulls) == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_push_to_main_during_the_checks_is_tested_as_well(bench, monkeypatch):
+    real, pushed = LocalGitHub.get_checks, []
+
+    async def slow(self, sha):
+        if not pushed:
+            pushed.append(1)
+            push_files(bench.folder, bench.bare, {"other.py": "x = 1\n"}, "other")
+        return await real(self, sha)
+
+    monkeypatch.setattr(LocalGitHub, "get_checks", slow)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert await kinds(task.id) == ["status", "status", "tests", "read", "code", "tests", "review", "pr", "tests", "pr", "status"]
+    assert bench.show("other.py") == "x = 1" and "return a * b" in bench.show("app.py")
+
+
+# ---- What people do on GitHub during a run counts more ----
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what,status,text", [("merge", "done", "was merged on GitHub"), ("close", "cancelled", "was closed on GitHub"), ("push", "pending", "Somebody pushed")])
+async def test_a_person_is_faster_than_the_team(bench, monkeypatch, what, status, text):
+    real = LocalGitHub.get_checks
+
+    async def meanwhile(self, sha):
+        if what == "push":
+            bench.push_to_the_pull_request()
+        else:
+            LocalGitHub.pulls[1] |= {"merged": what == "merge", "state": "closed"}
+        monkeypatch.setattr(LocalGitHub, "get_checks", real)
+        return await real(self, sha)
+
+    monkeypatch.setattr(LocalGitHub, "get_checks", meanwhile)
+    bench.play([GOOD, GOOD])
+    task = await bench.run()
+    assert (task.status.value, text in task.result_summary) == (status, True), task.result_summary
+    assert "mul" not in bench.show("app.py") and list(LocalGitHub.pulls) == [1] and task.pr_url.endswith("/pull/1")
+    if what != "merge":
+        await task_manager.retry_task(task.id)        # after a pull request that nobody wanted, the team starts from the beginning
+        task = await bench.go_on(task.id)
+        assert task.status == TaskStatus.DONE, task.result_summary
+        assert bench.models.roles == ["backend", "reviewer", *(["backend"] if what == "close" else []), "reviewer"]
+        assert len(LocalGitHub.pulls) == (2 if what == "close" else 1) and "mul" in bench.show("app.py")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what,status", [("merge", "done"), ("push", "pending"), ("nothing", "done")])
+async def test_a_restart_during_the_checks(bench, monkeypatch, what, status):
+    real = LocalGitHub.get_checks
+
+    async def restart(self, sha):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(LocalGitHub, "get_checks", restart)
+    bench.play([GOOD])
+    with pytest.raises(asyncio.CancelledError):
+        await bench.run()
+    task = await task_manager.get_task(1)
+    assert task.status == TaskStatus.READY and task.pr_url.endswith("/pull/1") and (await progress.load(1))["pull_request"] == LocalGitHub.pulls[1]["sha"]
+    monkeypatch.setattr(LocalGitHub, "get_checks", real)
+    if what == "merge":
+        LocalGitHub.pulls[1] |= {"merged": True, "state": "closed"}
+        git("branch", "-D", BRANCH, cwd=bench.bare)
+    elif what == "push":
+        bench.push_to_the_pull_request()
+    task = await bench.go_on(1)
+    assert task.status.value == status and bench.models.roles == ["backend", "reviewer", *(["reviewer"] if what == "nothing" else [])], task.result_summary
+    if what == "push":
+        assert bench.show("notes.py", BRANCH) == "n = 1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pushed", [True, False])
+async def test_trying_again_keeps_what_a_person_added(bench, pushed):
+    bench.play([BAD, "Nothing.", GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.TESTS_FAILED
+    if pushed:
+        bench.push_to_the_pull_request()
+        bench.play([FIX])
+    await task_manager.retry_task(task.id)
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert ("notes.py" in git("ls-tree", "--name-only", "main", cwd=bench.bare)) == pushed and list(LocalGitHub.pulls) == [1]
+    assert bench.models.roles[-2:] == (["fixer", "reviewer"] if pushed else ["backend", "reviewer"])
+
+
+@pytest.mark.asyncio
+async def test_a_good_pull_request_survives_an_outage_of_github(bench, monkeypatch):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, "Nothing.", "Nothing."])
+    task = await bench.run()
+    good, real = LocalGitHub.pulls[1]["sha"], LocalGitHub.fetch_branch
+
+    async def outage(self, branch):
+        raise Unreachable("git fetch failed: The requested URL returned error: 502")
+
+    monkeypatch.setattr(LocalGitHub, "fetch_branch", outage)
+    await task_manager.ask_for_change(task.id, [(None, "Make it faster.")])
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.WAITING_QUOTA and "error: 502" in task.result_summary and (await progress.load(task.id))["wish"] == "Make it faster."
+    monkeypatch.setattr(LocalGitHub, "fetch_branch", real)
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and "still has the version from before" in task.result_summary
+    assert git("rev-parse", BRANCH, cwd=bench.bare) == good
+    monkeypatch.setattr(LocalGitHub, "fetch_branch", outage)
+    monkeypatch.setattr(swarm, "MAX_OUTAGES", 0)          # it does not wait for ever
+    await task_manager.retry_task(task.id)
+    assert (await bench.go_on(task.id)).status == TaskStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_a_merge_that_github_refuses_goes_to_a_person(bench, monkeypatch):
+    async def refuse(self, *args):
+        raise MergeRefused("GitHub does not allow the merge: At least 1 approving review is required.")
+
+    monkeypatch.setattr(LocalGitHub, "merge_pr", refuse)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING and "At least 1 approving review" in task.result_summary
+    assert "At least 1 approving review" in LocalGitHub.pulls[1]["body"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("times,status", [(1, "done"), (9, "pending")])
+async def test_the_default_branch_moves_in_the_moment_of_the_merge(bench, monkeypatch, times, status):
+    monkeypatch.setattr(swarm, "MAX_MOVES", 3)
+    real, pushes = LocalGitHub.get_feedback, iter(range(times))
+
+    async def somebody_pushes(self, number):
+        if (n := next(pushes, None)) is not None:
+            push_files(bench.folder, bench.bare, {f"other{n}.py": "x = 1\n"}, "other")
+        return await real(self, number)
+
+    monkeypatch.setattr(LocalGitHub, "get_feedback", somebody_pushes)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status.value == status, task.result_summary
+    assert ("keeps changing" in task.result_summary) == (status == "pending") and ("mul" in bench.show("app.py")) == (status == "done")
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_somebody_else_made_already_is_done(bench):
+    async def somebody_does_the_same():
+        folder = bench.folder / "same"
+        git("clone", str(bench.bare), str(folder), cwd=bench.folder)
+        apply_changes(str(folder), parse_changes(GOOD), {"app.py"})
+        push_files(bench.folder, bench.bare, {p: (folder / p).read_text() for p in ("app.py", "tests/test_mul.py")}, "the same")
+        return YES
+
+    bench.play([GOOD], [somebody_does_the_same])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE and "contains this change already" in task.result_summary and not LocalGitHub.pulls
+
+
+@pytest.mark.asyncio
+async def test_a_broken_default_branch_does_not_lose_a_wish(bench):
+    await settings.put("auto_merge", False)
+    bench.play([GOOD, SQUARE])
+    first = await task_manager.add_task("p", "First", "backend")
+    await task_manager.update_task_status(first.id, "done")
+    LocalGitHub.pulls.clear()
+    task = await bench.run(depends_on=first.id)
+    await task_manager.ask_for_change(task.id, [(None, "Also add square(a).")])
+    push_files(bench.folder, bench.bare, {"tests/test_broken.py": "def test_broken():\n    assert False\n"}, "break it")
+    assert (await bench.go_on(task.id)).status == TaskStatus.BLOCKED
+    push_files(bench.folder, bench.bare, {"tests/test_broken.py": "def test_broken():\n    assert True\n"}, "repair it")
+    await task_manager.retry_task(task.id)
+    task = await bench.go_on(task.id)
+    assert task.status == TaskStatus.PENDING and bench.models.roles == ["backend", "reviewer", "fixer", "reviewer"], task.result_summary
+
+
+# ---- An issue on GitHub ----
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stranger,other,status,line", [
+    (None, None, "done", "Closes #12"), (None, "ready", "done", "Part of #12"), (None, "cancelled", "done", "Closes #12"), ("mallory", None, "pending", "Closes #12")])
+async def test_the_pull_request_names_the_issue(bench, stranger, other, status, line):
+    async with task_manager.transaction() as c:
+        plan = await c.fetchval("INSERT INTO plans (project_id, repo_url, issue, issue_by) VALUES ('p', $1, 12, $2) RETURNING id", URL, stranger)
+        await c.execute("CREATE FUNCTION in_plan() RETURNS trigger AS $$ BEGIN NEW.plan_id = " + str(plan) + "; RETURN NEW; END $$ LANGUAGE plpgsql")
+        await c.execute("CREATE TRIGGER in_plan BEFORE INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION in_plan()")
+    if other:
+        await task_manager.update_task_status((await task_manager.add_task("p", "Other", "backend")).id, other)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status.value == status and LocalGitHub.pulls[1]["body"].endswith(line)
+    assert LocalGitHub.pulls[1].get("message") == (line if status == "done" else None)
+    assert ("an issue by mallory" in task.result_summary) == bool(stranger)
+
+
+# ---- GitHub's own checks ----
+
+LINT = {"name": "lint", "conclusion": "failure", "text": "app.py:5: line too long"}
+WORKFLOW = {".github/workflows/ci.yml": "on: pull_request\n"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checks,developer,status,text", [
+    ([Checks("running", [], 1), Checks("passed", [], 1), Checks("passed", [], 1)], [GOOD], "done", "Merged"),
+    ([Checks("failed", [LINT], 1), Checks("passed", [], 1)], [GOOD, SQUARE], "done", "Merged"),
+    ([Checks("failed", [LINT], 1)], [GOOD, SQUARE], "pending", "check failed: lint"),
+    ([Checks("failed", [LINT | {"conclusion": "action_required"}], 1)], [GOOD], "pending", "check failed: lint"),
+    ([Checks("hidden")], [GOOD], "pending", "Allow it to read Actions"),
+    ([Checks()], [GOOD], "done", "Merged"),
+])
+async def test_githubs_checks_decide_as_well(bench, checks, developer, status, text):
+    push_files(bench.folder, bench.bare, WORKFLOW, "ci")
+    LocalGitHub.checks.extend(checks)
+    bench.play(developer)
+    task = await bench.run()
+    assert (task.status.value, text in task.result_summary) == (status, True), task.result_summary
+    if len(developer) == 2:
+        assert "GitHub's own checks failed:\nlint: app.py:5: line too long" in bench.models.prompts["developer"][1]
+        assert list(LocalGitHub.pulls) == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["review", "switch"])
+async def test_a_person_can_stop_the_merge_while_the_checks_run(bench, monkeypatch, what):
+    real = LocalGitHub.get_checks
+
+    async def meanwhile(self, sha):
+        if what == "review":
+            LocalGitHub.feedback = [("review 7", "Rename it.")]
+        else:
+            await settings.put("auto_merge", False)
+        return await real(self, sha)
+
+    monkeypatch.setattr(LocalGitHub, "get_checks", meanwhile)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING and ("reviewed it on GitHub" if what == "review" else "merging is off") in task.result_summary
+    assert "mul" not in bench.show("app.py")
+
+
+@pytest.mark.asyncio
+async def test_a_short_outage_of_github_does_not_stop_the_task(bench, monkeypatch):
+    real, trouble = LocalGitHub.get_checks, [Unreachable("502"), GitHubError(422, "No commit found for SHA")]
+
+    async def flaky(self, sha):
+        if trouble:
+            raise trouble.pop()
+        return await real(self, sha)
+
+    monkeypatch.setattr(LocalGitHub, "get_checks", flaky)
+    bench.play([GOOD])
+    assert (await bench.run()).status == TaskStatus.DONE
+
+
+@pytest.mark.asyncio
+async def test_checks_that_never_end_go_to_a_person(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "CHECKS_MINUTES", 0)
+    LocalGitHub.checks.append(Checks("running", [], 1))
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING and "not finished after" in task.result_summary
+
+
+# ---- More than fits into one prompt ----
+
+@pytest.mark.asyncio
+async def test_a_developer_can_ask_to_see_more(bench, monkeypatch):
+    push_files(bench.folder, bench.bare, {f"part{i}.py": f"def part{i}():\n    return {i}\n" + "# filler\n" * 1500 for i in range(4)}, "more")
+
+    async def scout(*args, **kwargs):
+        return Reply('{"files": ["app.py"], "plan": "x"}', Model("test", "gemma-1"))
+
+    bench.play(["I need more.\n```show\npart2.py 1-3\nsearch part3\nmissing.py\n```", GOOD])
+    play = bench.models
+    monkeypatch.setattr(swarm, "call_llm", lambda messages, role, **more: scout() if role == "scout" else play(messages, role, **more))
+    monkeypatch.setattr(router, "prompt_budget", lambda: 4000)
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    first, second = play.prompts["developer"]
+    assert "def part2():\n    return 2" not in first
+    assert "def part2():\n    return 2" in second and "part3.py:1: def part3():" in second and "missing.py does not exist" in second
+    assert "are not shown" in second and len(second) < 13_000
+    assert (await task_manager.get_task(task.id)).retry_count == 0       # looking is not an attempt
 
 
 @pytest.mark.asyncio
@@ -416,6 +975,8 @@ async def test_the_api(db_pool, monkeypatch):
         assert (await client.post("/api/tasks/2/cancel")).status_code == 409
         assert (await client.post("/api/tasks/2/retry")).status_code == 200
         assert (await client.post("/api/tasks/77/retry")).status_code == 404
+        assert (await client.post("/api/tasks/2/change", json={"text": "Faster"})).status_code == 409      # nobody has worked on it yet
+        assert (await client.post("/api/tasks/2/change", json={"text": " "})).status_code == 422
         assert (await client.put("/api/projects/p/context", json={"architecture": "Flask"})).json()["architecture"] == "Flask"
         assert "A" in (await client.get("/api/projects/p/context")).json()["progress_log"]
         monkeypatch.setattr(router, "providers", {})

@@ -308,13 +308,15 @@ async function drawTask() {
     const focus = keep && document.activeElement?.dataset?.focus;
 
     const act = (name, text, done, main) => h('button', { class: main ? 'primary' : '', 'data-focus': name, onclick: run(async () => {
-        await post(`/tasks/${id}/${name}`);
+        const answer = await post(`/tasks/${id}/${name}`);
         await drawTask();
-    }, done) }, text);
+        toast(answer.message || done);
+    }) }, text);
     const finished = ['done', 'cancelled'].includes(t.status), stopped = ['failed', 'tests_failed', 'stalled', 'waiting_quota', 'pending'].includes(t.status);
     const related = (title, list) => list.length > 0 && h('div', {}, h('h3', {}, title), h('ul', { class: 'related' }, list.map(x =>
         h('li', {}, h('button', { class: 'text', onclick: () => showTask(x.id) }, `#${x.id} ${x.title}`), ` ${STATUS[x.status] || x.status}`))));
     const tokens = calls.reduce((sum, c) => sum + c.prompt_tokens + c.completion_tokens, 0);
+    const wish = t.repo_url && ['pending', 'failed', 'tests_failed', 'stalled'].includes(t.status) && wishFor(t);
 
     drawer.dataset.id = id;
     delete drawer.dataset.loading;
@@ -325,18 +327,25 @@ async function drawTask() {
         stopped && t.result_summary && h('p', { class: 'reason' }, t.result_summary.slice(0, 1200)),
         h('div', { class: 'tools' },
             t.status === 'pending' && t.pr_url && act('merge', 'Merge it', 'Merged.', true),
+            wish && h('button', { 'data-focus': 'wish', 'aria-expanded': String(!wish.hidden), onclick: e => {
+                wish.hidden = !wish.hidden;
+                e.target.setAttribute('aria-expanded', String(!wish.hidden));
+                if (!wish.hidden) wish.querySelector('textarea').focus();
+            } }, 'Ask for a change'),
             (stopped || t.status === 'cancelled') && act('retry', 'Let the team try again', 'Back in the queue.', !t.pr_url),
-            !finished && act('done', 'Mark as done', 'Marked as done.'),
+            !finished && !(t.status === 'pending' && t.pr_url) && act('done', 'Mark as done', 'Marked as done.'),      // a merge on GitHub is noticed anyway
             !finished && act('cancel', 'Cancel task', 'Cancelled.'),
             t.pr_url && link(t.pr_url, 'Pull request'),
             t.plan_id && h('a', { href: `#plan/${t.plan_id}`, onclick: () => drawer.close() }, 'The plan it came from')),
+        wish,
         (t.brief || t.description) && h('div', {}, h('h3', {}, 'What to do'), h('p', { class: 'long' }, t.brief || t.description)),
         t.brief && t.description && h('details', { 'data-id': 'request', open: opened.has('request') || null }, h('summary', { 'data-focus': 'request' }, 'The complete request'), h('p', { class: 'long' }, t.description)),
         t.acceptance_criteria && h('div', {}, h('h3', {}, 'Done when'), h('p', { class: 'long' }, t.acceptance_criteria)),
         related('Builds on', parents), related('Needed by', children),
         h('h3', {}, 'What happened'),
         h('ol', { class: 'story' }, events.map(e => h('li', { class: e.kind },
-            e.detail
+            e.kind === 'request' ? [h('p', {}, e.message, ' ', h('time', { datetime: e.created_at }, ago(e.created_at))), h('p', { class: 'long said' }, e.detail)]
+            : e.detail
                 ? h('details', { 'data-id': e.id, open: opened.has(String(e.id)) || null },
                     h('summary', { 'data-focus': `e${e.id}` }, e.message, ' ', h('time', { datetime: e.created_at }, ago(e.created_at))),
                     e.kind === 'code' && e.detail.includes('@@') ? diffView(e.detail) : h('pre', { tabindex: 0 }, e.detail))
@@ -357,6 +366,22 @@ async function drawTask() {
 }
 const roleTitle = key => roles.find(r => r.key === key)?.title || key;
 
+// The field for a wish is built once per task and then moved along, so an update never takes away what somebody is typing.
+let wishes = null;
+function wishFor(t) {
+    if (wishes?.id !== t.id) {
+        const { box } = messageBox('What should be different?', t.pr_url ? 'The team goes on with the same pull request. You see the new version before anything is merged.' : null, 'Send to the team', async text => {
+            await post(`/tasks/${t.id}/change`, { text });
+            wishes = null;
+            await drawTask();
+            toast('The team has it.');
+        }, 'wish');
+        box.hidden = true;
+        wishes = { id: t.id, box };
+    }
+    return wishes.box;
+}
+
 // ---- Talking to the project head ----
 // The page is built once per conversation and then updated in place, so an answer that arrives never
 // touches what somebody is typing.
@@ -376,8 +401,8 @@ function openPlans(plans) {
             h('b', {}, p.request), h('span', {}, `${planState(p)}. ${p.project_id}, ${ago(p.updated_at)}`))))));
 }
 
-function messageBox(label, help, button, send) {
-    const text = h('textarea', { id: 'say', rows: 3, required: true, maxlength: 4000 });
+function messageBox(label, help, button, send, id = 'say') {
+    const text = h('textarea', { id, rows: 3, required: true, maxlength: 4000, 'data-focus': `${id}-text` });
     const error = h('p', { class: 'error', role: 'alert' }), go = h('button', { class: 'primary' }, button);
     const box = h('form', { class: 'say', onsubmit: async e => {
         e.preventDefault();
@@ -385,9 +410,9 @@ function messageBox(label, help, button, send) {
         go.disabled = true;
         error.textContent = '';
         try { await send(text.value.trim(), box); text.value = ''; } catch (problem) { error.textContent = problem.message; }
-        go.disabled = Boolean(talk?.plan?.thinking);
+        go.disabled = id === 'say' && Boolean(talk?.plan?.thinking);
     }, onkeydown: e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); box.requestSubmit(); } } },
-    h('label', { for: 'say' }, label), text, help && h('small', {}, help), error, h('div', { class: 'tools' }, go, h('small', {}, 'Ctrl + Enter sends too.')));
+    h('label', { for: id }, label), text, help && h('small', {}, help), error, h('div', { class: 'tools' }, go, h('small', {}, 'Ctrl + Enter sends too.')));
     return { box, go, text };
 }
 

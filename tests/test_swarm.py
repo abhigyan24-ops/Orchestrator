@@ -88,6 +88,38 @@ async def test_long_alerts_arrive(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_server_stays_awake_only_while_there_is_work(db_pool, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    visits = []
+
+    async def health(request):
+        visits.append(request.path)
+        return web.Response()
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    server = TestServer(app)
+    await server.start_server()
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", f"http://{server.host}:{server.port}")
+    jobs = Workers()
+    try:
+        await jobs._keep_awake()
+        task = await task_manager.add_task("p", "T", "backend", repo_url=REPO)
+        await jobs._keep_awake()                    # ready, but the team is switched off
+        assert visits == []
+        await task_manager.claim_for_swarm()
+        await jobs._keep_awake()
+        assert visits == ["/health"]
+        await task_manager.cancel_task(task.id)
+        jobs.enabled = True
+        await jobs._keep_awake()
+        assert visits == ["/health"]
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
 async def test_qa_runs_pytest_style_tests_and_leaves_the_workspace_alone(tmp_path):
     (tmp_path / "tests").mkdir()
     good = {"tests/test_a.py": "def test_a():\n    assert 1 + 1 == 2\n"}

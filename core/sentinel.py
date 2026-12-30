@@ -110,7 +110,7 @@ Answer with JSON only: {"status": "APPROVED" or "REJECTED", "feedback": "..."}""
 async def review_change(task_text: str, diff: str, writer_family: str, role: str = "reviewer") -> tuple[bool | None, str, str]:
     """Ask a model of another family to review the change.
 
-    Returns (approved, feedback, reviewer). approved is None when no review happened.
+    Returns (approved, feedback, reviewer). approved is None when no review happened. NoModelAvailable is passed on.
     """
     messages = [
         {"role": "system", "content": SECURITY_PROMPT if role == "security" else REVIEW_PROMPT},
@@ -123,6 +123,8 @@ async def review_change(task_text: str, diff: str, writer_family: str, role: str
         if status not in ("APPROVED", "REJECTED"):
             raise ValueError("The review has no clear result.")
         return status == "APPROVED", str(data.get("feedback") or "No reason given."), reply.model.id
+    except NoModelAvailable:
+        raise
     except Exception as e:
         # Without a review the change must not be merged automatically.
         return None, f"No independent review: {e}", ""

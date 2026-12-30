@@ -33,7 +33,7 @@ const RESULT = { done: 'Merged', pending: 'Waits for a person', cancelled: 'Canc
 function mood(step) {
     if (step.kind === 'problem' || /\b(failed|rejected|fails)\b/i.test(step.title || '')) return 'bad';
     if (step.kind === 'approved' || /\b(passed|passes|approved|merged)\b/i.test(step.title || '')) return 'good';
-    return { you: 'person', note: 'person' }[step.kind] || 'work';
+    return { you: 'person', note: 'person', request: 'person' }[step.kind] || 'work';
 }
 const MARK = {
     bad: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM7.7 7.7l4.6 4.6M12.3 7.7l-4.6 4.6',
@@ -126,7 +126,7 @@ function player(film) {
             s.kind === 'approved' && [h('p', {}, `${plural(film.tasks.length, 'task')} went to the team. No developer model was asked before this point.`), plan(false)],
             s.kind === 'pr' && link(s.text, 'Open the pull request on GitHub'),
             s.text && s.kind !== 'pr' && (s.kind === 'code' && s.text.includes('@@') ? diffView(s.text)
-                : ['tests', 'problem', 'read'].includes(s.kind) ? h('pre', { tabindex: 0 }, s.text) : h('p', { class: 'long' }, s.text)),
+                : ['tests', 'checks', 'problem', 'read'].includes(s.kind) ? h('pre', { tabindex: 0 }, s.text) : h('p', { class: 'long' }, s.text)),
             s.calls > 0 && h('p', { class: 'used' }, `So far on the tasks: ${plural(s.calls, 'model call')}, ${plural(s.tokens, 'token')}, ${clock(s.at)}.`),
         ];
     }

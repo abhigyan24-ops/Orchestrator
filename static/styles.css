@@ -208,6 +208,8 @@ dialog::backdrop { background: light-dark(#17191e59, #000000a6); }
 .story .code::before, .story .pr::before { background: var(--accent); }
 .story .review::before { background: var(--good); }
 .story .problem::before, .story .analysis::before { background: var(--bad); }
+.story .request::before { background: var(--need); }
+.story .said { margin-top: .4rem; padding: .55rem .85rem; background: var(--accent-tint); border-radius: 10px; }
 summary { cursor: pointer; border-radius: 4px; }
 summary::marker { color: var(--soft); }
 pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font: .8125rem/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

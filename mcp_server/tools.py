@@ -188,3 +188,15 @@ async def escalate_to_pm(task_id: int, current_state: str, blocker_description: 
         "strategy_pivot": strategy
     })
 
+
+@mcp.tool()
+async def request_change(task_id: int, what: str) -> str:
+    """
+    Send a result back to the team and say what should be different. Works while a task waits for a person, and after it failed.
+    The team goes on with the same pull request.
+    """
+    try:
+        await task_manager.ask_for_change(task_id, [(None, what)])
+    except (LookupError, ValueError) as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({"status": "ok"})

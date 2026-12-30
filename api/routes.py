@@ -10,7 +10,7 @@ from core.git_agent import Conflict, GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
 from core.router import router as model_router
-from core.task_manager import TaskLost, WITH_DEPENDENCIES, add_task, cancel_task, get_task, retry_task, update_task_status
+from core.task_manager import TaskLost, WITH_DEPENDENCIES, add_task, ask_for_change, cancel_task, get_task, make_it_fit, retry_task, update_task_status
 from core.workers import sync_pull_requests, workers
 from mcp_server.auth import verify_token
 
@@ -341,6 +341,12 @@ async def retry_one_task(task_id: int):
     return await _act(retry_task, task_id)
 
 
+@router.post("/tasks/{task_id}/change")
+async def change_result(task_id: int, req: PlanMessage):
+    """Send a result back to the team with what should be different. It goes on with the same pull request."""
+    return await _act(ask_for_change, task_id, [(None, req.text)])
+
+
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_one_task(task_id: int):
     return await _act(cancel_task, task_id)
@@ -365,7 +371,10 @@ async def merge_task(task_id: int):
     try:
         pr = await git.get_pr(int(number.group(1)))
         if not pr["merged"]:
-            await git.merge_pr(int(number.group(1)), f"Task #{task.id}: {task.title}", pr["sha"])
+            issue = await issues.of_task(task)
+            await git.merge_pr(int(number.group(1)), f"Task #{task.id}: {task.title}", pr["sha"], issue[0] if issue else "")
+    except Conflict:
+        return await _act(make_it_fit, task_id) | {"message": "It conflicts with newer work. The team makes it fit first, and then it is merged or comes back to you."}
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e))
     return await _act(update_task_status, task_id, TaskStatus.DONE, note="Merged by you")

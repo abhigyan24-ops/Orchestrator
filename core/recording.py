@@ -15,7 +15,7 @@ from db.connection import transaction
 MAX_TEXT = 8_000
 OVER = {TaskStatus.DONE.value, TaskStatus.CANCELLED.value, TaskStatus.FAILED.value, TaskStatus.TESTS_FAILED.value, TaskStatus.PENDING.value}
 # What a viewer learns nothing from.
-NOISE = re.compile(r"^(Created|Taken by the swarm|In progress|Ready\b)")
+NOISE = re.compile(r"^(Created|Taken by the swarm|In progress|Ready\b|Back in the queue$)")
 SECRET_NAMES = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL")
 PRIVATE = [
     (re.compile(r"\b(gh[pousr]_|github_pat_|sk-|gsk_|AIza|nvapi-|run_|xox[a-z]-|AKIA)[A-Za-z0-9_\-]{8,}"), "[key removed]"),

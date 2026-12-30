@@ -2,10 +2,12 @@
 import asyncio
 import os
 
+import aiohttp
+
 from core import events, sentinel, settings
 from core.git_agent import GitAgent
 from core.swarm import execute_task_with_swarm
-from core.task_manager import TaskStatus, claim_for_swarm, recover_lost_tasks, retry_waiting_tasks, update_task_status
+from core.task_manager import TaskStatus, ask_for_change, claim_for_swarm, recover_lost_tasks, retry_waiting_tasks, update_task_status
 from db.connection import get_connection
 
 IDLE_SECONDS = 60
@@ -63,7 +65,7 @@ class Workers:
     async def _watch(self) -> None:
         minutes = float(os.environ.get("SENTINEL_POLL_INTERVAL_MINUTES", "5"))
         while True:
-            for check in (recover_lost_tasks, sentinel.check_stalled_tasks, sync_pull_requests, self._check_projects):
+            for check in (self._keep_awake, recover_lost_tasks, sentinel.check_stalled_tasks, sync_pull_requests, self._check_projects):
                 try:
                     await check()
                 except Exception as e:
@@ -77,6 +79,21 @@ class Workers:
         for project in projects:
             await retry_waiting_tasks(project)
             await sentinel.detect_repeating_failures(project)
+
+    async def _keep_awake(self) -> None:
+        """Render stops a free server that nobody visits for 15 minutes, also in the middle of a task.
+        While the team has work, the server visits itself. Without work it may sleep."""
+        address = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+        if not address or os.environ.get("KEEP_AWAKE", "1") != "1":
+            return
+        async with get_connection() as c:
+            busy = await c.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM tasks WHERE repo_url IS NOT NULL AND ((status = 'in_progress' AND claim_token IS NOT NULL) "
+                "OR ($1 AND (status = 'ready' OR (status = 'waiting_quota' AND updated_at > NOW() - INTERVAL '3 hours')))))", self.enabled)
+        if busy:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+                async with session.get(f"{address.rstrip('/')}/health"):
+                    pass
 
     async def stop(self) -> None:
         """For the shutdown of the server: running tasks go back into the queue."""
@@ -92,10 +109,12 @@ async def sync_pull_requests() -> None:
     """Notice what a person did on GitHub with the pull requests that waited for them."""
     async with get_connection() as c:
         rows = await c.fetch(
-            "SELECT id, repo_url, pr_url FROM tasks WHERE status IN ('pending', 'tests_failed') AND pr_url LIKE 'https://github.com/%' AND repo_url IS NOT NULL")
+            "SELECT id, repo_url, pr_url FROM tasks WHERE status IN ('pending', 'tests_failed', 'failed') AND pr_url LIKE 'https://github.com/%' AND repo_url IS NOT NULL")
     for row in rows:
+        git, number = GitAgent(row["repo_url"], ""), int(row["pr_url"].rstrip("/").rsplit("/", 1)[-1])
         try:
-            pr = await GitAgent(row["repo_url"], "").get_pr(int(row["pr_url"].rstrip("/").rsplit("/", 1)[-1]))
+            pr = await git.get_pr(number)
+            wishes = await git.get_feedback(number) if pr["state"] == "open" else []
         except (RuntimeError, ValueError) as e:
             print(f"Watchdog: task #{row['id']}: {e}")
             continue
@@ -103,6 +122,11 @@ async def sync_pull_requests() -> None:
             await update_task_status(row["id"], TaskStatus.DONE, note="Merged on GitHub")
         elif pr["state"] == "closed":
             await update_task_status(row["id"], TaskStatus.CANCELLED, note="The pull request was closed on GitHub")
+        elif wishes:
+            try:
+                await ask_for_change(row["id"], wishes)
+            except (LookupError, ValueError):
+                pass   # it is not waiting any more
 
 
 async def restore_swarm() -> None:

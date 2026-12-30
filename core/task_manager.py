@@ -5,9 +5,10 @@ from typing import Iterable, Optional, Tuple, List, Union
 from asyncpg import Connection
 
 from db.connection import get_connection, transaction
-from core import context_manager, events
+from core import context_manager, events, progress
 from core.models import Task, TaskStatus, QuotaEvent
 from core.quota_tracker import get_quota_status, mark_exhausted, log_event
+from core.router import router
 from core.git_agent import normalize_repo_url
 from core.credential_manager import get_next_credential, mark_credential_exhausted
 
@@ -206,6 +207,7 @@ async def report_progress(
 
 async def _after_done(task_id: int, c: Connection) -> None:
     """Free the tasks that waited only for this one, and add it to what the project remembers."""
+    await progress.clear(task_id, c)
     waiting = [r["task_id"] for r in await c.fetch(
         "SELECT task_id FROM task_dependencies WHERE depends_on_id = $1 ORDER BY task_id", task_id)]
     # Two parents can finish at the same moment. The lock makes the second one see that the first is done.
@@ -286,11 +288,11 @@ async def retry_waiting_tasks(project_id: str, conn: Optional[Connection] = None
         
         for task in waiting:
             # The swarm has its own models. For other tools their recorded quota decides.
-            if task['assigned_tool'] == SWARM or (await pick_tool(task['category'], conn=c))[0] is not None:
+            if router.can_go_on(task['id']) if task['assigned_tool'] == SWARM else (await pick_tool(task['category'], conn=c))[0] is not None:
                 await c.execute(
                     "UPDATE tasks SET status = 'ready', assigned_tool = NULL, assigned_model = NULL, updated_at = NOW() WHERE id = $1",
                     task['id'])
-                await events.record(task['id'], "status", "Ready again: a model has quota", conn=c)
+                await events.record(task['id'], "status", "Ready again", conn=c)
                 promoted += 1
                 
         return promoted
@@ -466,6 +468,8 @@ async def retry_task(task_id: int) -> None:
         waiting = await c.fetchval(
             "SELECT COUNT(*) FROM task_dependencies d JOIN tasks p ON p.id = d.depends_on_id WHERE d.task_id = $1 AND p.status <> 'done'",
             task_id)
+        if state := await progress.load(task_id, c):
+            await progress.put(task_id, state | {"attempt": 0, "waits": 0, "again": True}, c)
         await c.execute("UPDATE tasks SET recoveries = 0, retry_count = 0, result_summary = NULL WHERE id = $1", task_id)
         await update_task_status(task_id, "blocked" if waiting else "ready", note="Queued again by you", conn=c)
 
@@ -477,4 +481,50 @@ async def cancel_task(task_id: int) -> None:
             raise LookupError(f"Task {task_id} not found.")
         if status in ("done", "cancelled"):
             raise ValueError(f"Task #{task_id} is already {status}.")
+        await progress.clear(task_id, c)
         await update_task_status(task_id, TaskStatus.CANCELLED, note="Cancelled by you", conn=c)
+
+
+async def ask_for_change(task_id: int, wishes: List[Tuple[Optional[str], str]]) -> bool:
+    """Send a result back to the team with what should be different. An open pull request stays and gets a new version.
+
+    Each wish is (where it was written on GitHub, or None for the control room, and the text). One that was taken before is
+    skipped. Returns whether anything new was left.
+    """
+    async with transaction() as c:
+        row = await c.fetchrow("SELECT status, pr_url, repo_url FROM tasks WHERE id = $1 FOR UPDATE", task_id)
+        if row is None:
+            raise LookupError(f"Task {task_id} not found.")
+        if row["status"] not in ("pending", "tests_failed", "failed", "stalled") or not row["repo_url"]:
+            raise ValueError(f"Task #{task_id} is {STATUS_TEXT[row['status']].lower()}. Only a result that waits for you can be sent back.")
+        new = []
+        for source, text in wishes:
+            text = text.replace("\x00", "").strip()[:4000]
+            if text and await c.fetchval(
+                    "INSERT INTO task_requests (task_id, text, source) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id", task_id, text, source):
+                new.append(text)
+        if not new:
+            return False
+        wish = "\n\n".join(new)
+        state = await progress.load(task_id, c)
+        if row["pr_url"] and not state.get("files"):
+            state = {"pull_request": True, "keep": row["status"] == "pending"}
+        await progress.put(task_id, state | {"wish": wish, "attempt": 0, "waits": 0, "tried": [], "again": True}, c)
+        await events.record(task_id, "request", "A change was asked for on GitHub" if any(s for s, _ in wishes) else "You asked for a change", wish, conn=c)
+        await _send_back(task_id, "Back in the queue", c)
+    return True
+
+
+async def make_it_fit(task_id: int) -> None:
+    """The pull request conflicts with newer work. The team brings it onto the newest code, and tests and reviews it again."""
+    async with transaction() as c:
+        status = await c.fetchval("SELECT status FROM tasks WHERE id = $1 FOR UPDATE", task_id)
+        if status != "pending":
+            raise ValueError(f"Task #{task_id} does not wait for you any more.")
+        await progress.put(task_id, {"pull_request": True, "keep": True, "again": True}, c)
+        await _send_back(task_id, "Back in the queue: the pull request conflicts with newer work", c)
+
+
+async def _send_back(task_id: int, note: str, c: Connection) -> None:
+    await c.execute("UPDATE tasks SET recoveries = 0, retry_count = 0, result_summary = NULL WHERE id = $1", task_id)
+    await update_task_status(task_id, TaskStatus.READY, note=note, conn=c)
