@@ -14,6 +14,9 @@ import sys
 
 PR_SET_DUMPABLE = 4
 OWN_PROCESSES = ["--user", "--map-current-user", "--pid", "--fork", "--mount-proc", "--kill-child"]
+# The first program of a process list ignores signals that would end it, and has to clean up after all others. A shell takes that place,
+# so that the tests behave as everywhere else. When a signal ends them, the code is 128 and its number, such as 137 for SIGKILL.
+FIRST = ["sh", "-c", '"$@"; exit $?', "sh"]
 
 
 def close_server() -> bool:
@@ -39,7 +42,7 @@ def can_separate() -> bool:
 
 def separate(command: list[str]) -> list[str]:
     """The same command with its own process list. Everything it started ends together with it, also after a time limit."""
-    return ["unshare", *OWN_PROCESSES, *command] if can_separate() else command
+    return ["unshare", *OWN_PROCESSES, *FIRST, *command] if can_separate() else command
 
 
 def still_open(name: str = "ENCRYPTION_KEY") -> bool:

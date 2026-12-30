@@ -56,6 +56,16 @@ def test_a_process_list_of_its_own_shows_nothing():
     assert attacked("isolation.separate") == "nothing"
 
 
+@linux
+def test_a_separated_command_ends_as_it_would_without():
+    if not isolation.can_separate():
+        pytest.skip("this system does not allow it")
+    code = lambda text: subprocess.run(isolation.separate([sys.executable, "-c", text]), timeout=20).returncode
+    assert code("import sys; sys.exit(3)") == 3 and code("pass") == 0
+    # The first program of a process list survives its own kill signal. Tests that were killed would count as passed.
+    assert code("import os, signal; os.kill(os.getpid(), signal.SIGKILL)") == 137
+
+
 def test_the_command_stays_as_it_is_where_separating_is_not_possible(monkeypatch):
     monkeypatch.setattr(isolation, "can_separate", lambda: False)
     assert isolation.separate(["npm", "test"]) == ["npm", "test"]
