@@ -403,7 +403,8 @@ async function drawPlan() {
         talk = { id: plan.id, plan: null, box: say.box, send: say.go, label: say.box.querySelector('label'),
             log: h('ol', { class: 'talk', role: 'log', 'aria-label': 'Conversation with the project head' }), notice: h('div', { role: 'status' }), draft: h('section', { class: 'draft', 'aria-label': 'Draft of the plan' }) };
         talk.root = h('div', { class: 'planning' }, h('section', { class: 'conversation' },
-            h('h2', {}, 'Plan for ', plan.project_id), plan.repo_url && h('p', {}, link(plan.repo_url, plan.repo_url.replace(/^https:\/\/github\.com\//, ''))),
+            h('h2', {}, 'Plan for ', plan.project_id), plan.repo_url && h('p', {}, link(plan.repo_url, plan.repo_url.replace(/^https:\/\/github\.com\//, '')),
+                plan.issue && [', begins with ', link(`${plan.repo_url.replace(/(\.git)?\/?$/, '')}/issues/${plan.issue}`, `issue #${plan.issue}`)]),
             talk.log, talk.notice, talk.box), talk.draft);
     }
     showPlan(plan);
@@ -419,9 +420,29 @@ function startPlan() {
         await draw();
         $('say')?.focus();
     });
-    say.box.prepend(projectField(), repoField(true));
+    say.box.prepend(projectField(), repoField(true), issuePicker(say));
     return h('div', { class: 'first' }, h('h2', {}, 'Plan a feature'),
         h('p', {}, 'Talk it over with the project head first. It asks when something is unclear and then shows you a draft. The team starts only after you approve it.'), say.box);
+}
+
+// Instead of typing, somebody can take an issue. The server reads it and puts its text into the message.
+function issuePicker({ box, text }) {
+    const list = h('div', { role: 'status' });
+    const picker = h('details', { class: 'issues', ontoggle: async () => {
+        if (!picker.open) return;
+        const repo = box.querySelector('[name=repo_url]');
+        if (!repo.reportValidity()) { picker.open = false; return; }
+        list.replaceChildren(h('p', {}, 'Asking GitHub.'));
+        try {
+            const { issues } = await api(`/issues?repo_url=${encodeURIComponent(repo.value.trim())}`);
+            list.replaceChildren(issues.length ? h('ul', { class: 'panel' }, issues.map(i => h('li', {}, h('button', { type: 'button', class: 'quiet', onclick: () => {
+                text.value = `${i.title}\n${i.url}`;
+                picker.open = false;
+                text.focus();
+            } }, h('b', {}, `#${i.number} ${i.title}`), h('small', {}, [`by ${i.by}`, ...i.labels].join(', ')))))) : h('p', {}, 'This repository has no open issues.'));
+        } catch (e) { list.replaceChildren(h('p', { class: 'error' }, e.message)); }
+    } }, h('summary', {}, 'Start from an open issue'), list);
+    return picker;
 }
 
 async function refreshPlan() {

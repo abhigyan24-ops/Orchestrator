@@ -230,6 +230,15 @@ pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; 
 .open-plans span { font-size: .8125rem; color: var(--soft); overflow-wrap: anywhere; }
 .first { max-width: 40rem; }
 .first > p { margin: .35rem 0 1.5rem; color: var(--soft); }
+.issues { margin: 1rem 0; }
+.issues summary { font-weight: 500; }
+.issues p { margin-top: .5rem; color: var(--soft); }
+.issues p.error { color: var(--bad); }
+.issues .panel { max-height: 18rem; margin-top: .6rem; overflow-y: auto; }
+.issues .panel > li { display: block; padding: 0; }
+.issues button { display: grid; width: 100%; padding: .55rem 1rem; border-radius: 0; color: var(--ink); font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+.issues button:hover:enabled { background: var(--hover); }
+.issues button:focus-visible { outline-offset: -2px; }
 .planning { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 2rem clamp(1.5rem, 3vw, 3rem); align-items: start; }
 .conversation > p { overflow-wrap: anywhere; }
 .talk { display: grid; gap: .75rem; margin: 1.25rem 0; }

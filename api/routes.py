@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from bench import board as scoreboard
 from db.connection import get_connection
-from core import agents, context_manager, events, planner, plans, pm_llm, recording, settings, team
-from core.git_agent import GitAgent, extract_owner_repo
+from core import agents, context_manager, events, issues, planner, plans, pm_llm, recording, settings, team
+from core.git_agent import Conflict, GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
 from core.router import router as model_router
@@ -214,7 +214,28 @@ async def _plan(action):
 async def start_plan(req: PlanStart):
     """Begin a conversation. The head answers in the background."""
     _check_repo(req.repo_url)
-    return await plans.get(await plans.start(req.project_id, req.repo_url, req.text))
+    return await plans.get(await plans.start(req.project_id, req.repo_url, req.text, await _issue(req.text, req.repo_url)))
+
+
+async def _issue(text: str, repo_url: Optional[str], first: bool = True) -> Optional[issues.Issue]:
+    try:
+        return await issues.mentioned(text, repo_url, first)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=f"The issue could not be read. {e}")
+
+
+@router.get("/issues")
+async def get_open_issues(repo_url: str):
+    """What a plan can begin with."""
+    _check_repo(repo_url)
+    try:
+        return {"issues": await issues.open_ones(repo_url)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=f"GitHub did not answer. {e}")
 
 
 @router.get("/plans/{plan_id}")
@@ -224,7 +245,8 @@ async def get_plan(plan_id: int):
 
 @router.post("/plans/{plan_id}/messages")
 async def say_to_head(plan_id: int, req: PlanMessage):
-    await _plan(plans.say(plan_id, req.text))
+    plan = await _plan(plans.get(plan_id))
+    await _plan(plans.say(plan_id, req.text, await _issue(req.text, plan["repo_url"], first=False)))
     return await _plan(plans.get(plan_id))
 
 

@@ -12,6 +12,7 @@ from typing import Optional
 from asyncpg import Connection
 
 from core import context_manager, events, planner, pm_llm
+from core.issues import Issue
 from core.models import Task
 from db.connection import after_commit, transaction
 
@@ -67,7 +68,7 @@ async def _lock(c: Connection, plan_id: int, version: Optional[int] = None) -> d
 
 async def get(plan_id: int) -> dict:
     plan, messages = await _load(plan_id)
-    return {k: plan[k] for k in ("id", "project_id", "repo_url", "tasks", "version", "error", "approved_at", "updated_at")} | {
+    return {k: plan[k] for k in ("id", "project_id", "repo_url", "issue", "tasks", "version", "error", "approved_at", "updated_at")} | {
         "thinking": bool(plan["turn"]), "messages": messages}
 
 
@@ -85,19 +86,26 @@ async def open_plans() -> list[dict]:
 
 # ---- What a person does ----
 
-async def start(project_id: str, repo_url: Optional[str], text: str) -> int:
+async def start(project_id: str, repo_url: Optional[str], text: str, issue: Optional[Issue] = None) -> int:
     async with transaction() as c:
         plan_id = await c.fetchval("INSERT INTO plans (project_id, repo_url) VALUES ($1, $2) RETURNING id", project_id, repo_url or None)
-        await _say(c, plan_id, "you", text)
-        await _think(c, plan_id)
+        await _ask(c, plan_id, text, issue)
     return plan_id
 
 
-async def say(plan_id: int, text: str) -> None:
+async def say(plan_id: int, text: str, issue: Optional[Issue] = None) -> None:
     async with transaction() as c:
         await _lock(c, plan_id)
-        await _say(c, plan_id, "you", text)
-        await _think(c, plan_id)
+        await _ask(c, plan_id, text, issue)
+
+
+async def _ask(c: Connection, plan_id: int, text: str, issue: Optional[Issue]) -> None:
+    """A message to the head. An issue that it names becomes part of it, so everybody sees what the head reads."""
+    if issue:
+        text = f"{text}\n\n{issue.text}"
+        await c.execute("UPDATE plans SET issue = COALESCE(issue, $2), issue_by = COALESCE(issue_by, $3) WHERE id = $1", plan_id, issue.number, issue.stranger or None)
+    await _say(c, plan_id, "you", text)
+    await _think(c, plan_id)
 
 
 async def ask_again(plan_id: int) -> None:
