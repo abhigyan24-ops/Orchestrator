@@ -3,7 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from core.git_agent import GitAgent
+from core.git_agent import Checks, GitAgent, GitHubError, MergeRefused
 
 URL = "https://github.com/someone/demo"
 
@@ -45,21 +45,51 @@ def push_files(folder: Path, bare: Path, files: dict[str, str], message: str, br
 
 class LocalGitHub(GitAgent):
     pulls: dict[int, dict] = {}
+    bare: Path | None = None             # with it, a pull request follows its branch, whoever pushes there
 
     async def _token(self):
         return "very-secret"
 
     async def create_pull_request(self, branch_name, title, body):
-        number = len(self.pulls) + 1
-        self.pulls[number] = {"merged": False, "state": "open", "sha": await self._git("rev-parse", "HEAD"), "title": title, "body": body}
+        number = next((n for n, p in self.pulls.items() if p.get("branch") == branch_name and p["state"] == "open"), len(self.pulls) + 1)
+        self.pulls[number] = {"merged": False, "state": "open", "sha": await self._git("rev-parse", "HEAD"), "title": title, "body": body, "branch": branch_name}
         return number, f"{URL}/pull/{number}"
 
-    async def get_pr(self, pr_number):
-        return self.pulls[pr_number]
+    checks: list[Checks] = []            # what GitHub's checks say, one after the other. The last one stays
+    feedback: list[tuple[str, str]] = []
 
-    async def merge_pr(self, pr_number, title, tested_sha):
-        # Like GitHub: refuse when the branch moved on after the test. A plain push refuses when main did.
+    async def get_checks(self, sha):
+        if sha != self.pulls[len(self.pulls)]["sha"]:
+            return Checks()              # the default branch
+        return self.checks.pop(0) if len(self.checks) > 1 else self.checks[0] if self.checks else Checks()
+
+    async def explain_checks(self, checks, limit=6000):
+        return "\n".join(f"{f['name']}: {f['text']}" for f in checks.failed)
+
+    async def get_feedback(self, pr_number):
+        return self.feedback
+
+    async def get_pr(self, pr_number):
+        pull = self.pulls[pr_number]
+        if self.bare and pull["state"] == "open" and "branch" in pull:
+            pull["sha"] = git("rev-parse", pull["branch"], cwd=self.bare)
+        return pull
+
+    async def merge_pr(self, pr_number, title, tested_sha, message=""):
         if self.pulls[pr_number]["sha"] != tested_sha:
-            raise RuntimeError("Head branch was modified.")
-        await self._git("push", "origin", f"{tested_sha}:{self.base_branch}")
-        self.pulls[pr_number] |= {"merged": True, "state": "closed"}
+            raise MergeRefused("Head branch was modified.")
+        try:
+            await self._git("push", "origin", f"{tested_sha}:{self.base_branch}")
+        except RuntimeError as e:
+            raise AssertionError("GitHub would merge this now, together with newer code that it was never tested with.") from e
+        self.pulls[pr_number] |= {"merged": True, "state": "closed", "message": message}
+
+    issues: dict[int, tuple[dict, list[dict]]] = {}
+
+    async def get_issue(self, number):
+        if number not in self.issues:
+            raise GitHubError(404, "Not Found")
+        return self.issues[number]
+
+    async def get_open_issues(self):
+        return [issue for issue, _ in self.issues.values()]
