@@ -76,11 +76,13 @@ claim the task ─ clone ─ check that the branch is healthy
       │                                              │
    code review by another family ─── rejected ───────┤
       │                                              │
-   (security review, if sensitive) ── rejected ──────┘
+   (security review, if sensitive) ── rejected ──────┤
+      │                                              │
+   test again if the main branch moved ── failed ────┤
+      │                                              │
+   pull request, GitHub's own checks ── failed ──────┘
       │
-   fetch the latest main branch, test again if it moved
-      │
-   pull request ─ merge, or ask a person
+   merge, or ask a person
 ```
 
 There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to a different model first. After that the task stops and shows what went wrong.
@@ -88,10 +90,38 @@ There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to 
 A person decides in these cases, even if everything passed:
 
 - automatic merging is switched off
-- no second model family was available for the review
+- no second model family was available for the review, also after waiting for one
 - the change deletes a test file or touches `.github`
 - the change is too long for the reviewer to see all of it
-- somebody else's change conflicts with this one
+- somebody asked for a change, and should see the result
+- the plan began with an issue by somebody who cannot write to the repository
+- GitHub's checks are not finished after 20 minutes, the token may not see them, or one of them fails without this change as well
+- GitHub refuses the merge, for example because the branch is protected
+
+## People and the team in one repository
+
+Tests, reviews and checks take minutes, and in that time anything can happen on GitHub. Two rules cover it: **only what was tested is merged**, and **what a person does counts more**. The team looks at the pull request again right before it pushes and right before it merges.
+
+| What happens in the meantime | What the team does |
+|---|---|
+| The main branch moves | It puts the change on top, runs the tests and waits for the checks again. If that never ends, a person decides |
+| Somebody changes the same lines | It makes the change again on the newest code, with the old version as a model. The result is tested and reviewed like any other |
+| You merge the pull request | The task is done |
+| You close it | The task is cancelled |
+| You push to it | It stops and leaves your commit alone. The task waits for you, and goes on from your version if you ask for something |
+| You request changes in a review | The pull request gets a new version. This works from the task page as well |
+
+Asking for something never leaves you with less than you had: if the team cannot do it, the version from before stays.
+
+Only people who can write to the repository give orders. In a public repository anybody can comment, so strangers and bots are ignored. A friendly word is not an order either. These are: requested changes, notes on lines of the code, and text that begins with `/team`.
+
+What you corrected once is shown to the developers of later tasks in the same project, so you do not have to say it twice.
+
+## Starting with an issue
+
+A plan can begin with an issue on GitHub. You choose it on the page or paste its address. The project head then reads the text as it appears on GitHub's page, so words that are hidden in its source do not reach the models. The comments of its author and of people who can write to the repository are added. The last pull request of the plan closes the issue.
+
+Anybody can open an issue in a public repository, and it could contain orders for the models. So what a stranger wrote is marked as theirs, and what the team builds from it is never merged without you.
 
 ## Choosing a model
 
@@ -110,7 +140,9 @@ A person decides in these cases, even if everything passed:
 
 The preferences differ per role on purpose, so the quotas of all providers are used side by side. They are not a benchmark. Results outweigh them soon.
 
-**Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A provider that lets a request hang is asked last for 15 minutes. A refused key puts the whole provider to rest. When every model rests, the task waits and comes back by itself.
+**Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A provider that lets a request hang is asked last for 15 minutes. A refused key puts the whole provider to rest.
+
+**Wait.** Many free plans have limits per minute. When every model rests for less than 90 seconds, the call simply waits, because starting the task again would cost more. Otherwise the task goes back to the queue, and returns when there is a model with quota for a request of that size.
 
 **Ask a second one.** Free models are sometimes so busy that they say nothing for a long time. If there is no answer after 20 seconds, a model of another provider gets the same call, and the first good answer wins. There are never more than two at once. Both count towards the quota. The slower call runs to its end in the background, so its tokens or its time-out are recorded, and the router learns which provider hangs. The price is that a slow but healthy model sometimes costs two requests instead of one.
 
@@ -137,21 +169,29 @@ The queue is in `core/agents.py`, its addresses in `api/runner.py`, and the prog
 Models answer with small search-and-replace blocks, or with whole new files ([core/edits.py](../core/edits.py)). All blocks are checked before the first file changes. An answer is refused, with the reason, when
 
 - the text to replace is missing or appears more than once
-- it would overwrite a file the model has not seen
+- it would overwrite a file the model has not seen, or of which it saw only parts
 - a path leaves the repository or points into `.git`
 - the answer was cut off
 - a test file would end up with fewer tests than before the task
 - a search-and-replace marker would be left in the file
 - a documentation task would change code
 
+**Long files** do not fit into the prompt of a free model, so they are cut to the parts that matter ([core/repo_map.py](../core/repo_map.py)): the beginning, the functions that match the words of the task, and the lines that an error message names. A marked line stands for each gap and says what is in it. Before a developer writes, it can ask twice for other lines, other files, or the places where a word appears.
+
+A repository can explain itself in an `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`. The developers read it with every task.
+
 ## Nothing gets lost
 
 The state lives in PostgreSQL, not in memory.
 
+- Free quotas run out in the middle of a task, and a free server restarts when it likes. What the models wrote until then is paid for. So a run saves its work after every step ([core/progress.py](../core/progress.py)): the changed files, who wrote them, what is wrong with them and who has tried. The next run goes on from there, also when the main branch has moved.
+- A finished change waits for a reviewer when all of them are out of quota. After five times a person decides.
+- When GitHub does not answer, the request is repeated. If that does not help, the task waits. It does not fail.
+
 - The GitHub token is checked for write access before any model is asked.
 - A worker claims a task with a random token and renews the claim while it works. If the server dies, the claim runs out and the task goes back to the queue. After three lost runs it is marked as failed.
 - Every later write checks that token. A worker that lost its task, for example because you cancelled it, cannot merge any more.
-- One repository is worked on by one worker at a time, so tasks do not collide.
+- Two tasks of one repository are worked on at the same time only when they change different files. The project head names the files in the plan, and what a run really changes is added as soon as it is known. Without that knowledge a task works alone. Merges happen one after the other, and the second change is tested again on top of the first.
 - Documentation always waits for the code of the same plan, and separate test tasks are dropped from a plan with code, because each developer already writes tests. Both are enforced in code, whatever the project head wrote. What you change in a draft yourself stands.
 - Conversations and drafts are stored too, and survive a restart.
 - A task can depend on several others. It becomes ready when the last of them is done, also when two finish at the same moment.

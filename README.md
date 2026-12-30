@@ -12,14 +12,15 @@ It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) da
 
 ## How It Works
 
-1. **Plan.** You describe a feature. The project head reads an outline of the repository, asks when something is unclear, and drafts at most 10 tasks with an order, a difficulty and a specialist. You edit the draft or ask for changes in words. The team starts only after you approve it.
-2. **Write.** A scout picks the files. A frontend, backend, database or cloud developer writes the change and its tests. Easy tasks go to small models, hard ones to strong models.
+1. **Plan.** You describe a feature, or pick an open issue of the repository. The project head reads an outline of the repository, asks when something is unclear, and drafts at most 10 tasks with an order, a difficulty and a specialist. You edit the draft or ask for changes in words. The team starts only after you approve it.
+2. **Write.** A scout picks the files. A frontend, backend, database or cloud developer writes the change and its tests, and can ask to see more of the code first. Easy tasks go to small models, hard ones to strong models. Tasks that change different files are worked on at the same time.
 3. **Test.** The tests of the repository run on the change.
 4. **Review.** A model from another family compares the change with the task. Changes to logins, keys, payments or queries get a security review as well.
 5. **Repair.** When tests fail, a bug analyst looks for the cause. A bug fixer repairs what failed the tests or the review, up to 4 attempts with different models.
-6. **Merge.** If the main branch moved in the meantime, the tests run again. Then the pull request is merged, or it waits for you.
+6. **Merge.** If the main branch moved in the meantime, the tests run again. The team opens a pull request and waits for the repository's own checks, such as GitHub Actions. When they fail, it repairs the change. Then the pull request is merged, or it waits for you.
+7. **Ask for a change.** When a pull request waits for you and something should be different, say so on the task page or in a review on GitHub. The team makes a new version of the same pull request.
 
-To give the team access to a repository, add an account with the tool name `GitHub PAT` on the Keys page. Use a fine-grained GitHub token limited to a repository you can afford to experiment on.
+To give the team access to a repository, add a GitHub token on the Keys page. Use a fine-grained token limited to a repository you can afford to experiment on. Set Contents and Pull requests to "Read and write", and Actions and Issues to "Read-only".
 
 ### Free models
 
@@ -60,8 +61,10 @@ This lets the whole team work on a small practice repository on your computer. W
 | **Planning conversation** | Questions, answers and an editable draft. Stored in the database, and no task is created before you approve |
 | **Task queue** | Statuses: `ready`, `in_progress`, `blocked`, `pending` (waits for you), `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota`, `cancelled` |
 | **Dependencies** | A task can depend on several others and stays `blocked` until all of them are done |
+| **Side by side** | Two tasks of one repository run at the same time when they change different files. The second one is tested again on top of the first before it is merged |
 | **Model router** | Finds the free models of every provider, learns from results, saves daily quotas, moves on when a model fails, and asks a second provider when one takes longer than 20 seconds |
-| **Recovery** | Tasks survive a restart or crash of the server and go back to the queue |
+| **Recovery** | Unfinished work is saved after every step. After a restart, or when the free quota was used up, the team goes on from there |
+| **People first** | What you merge, close or push yourself always counts more than what the team is doing. Changes you request in a review on GitHub go back to the team |
 | **Matching for coding tools** | `get_next_task` compares the caller's models with the difficulty of a task |
 | **Accounts and keys** | Stored encrypted (Fernet). Used-up quotas are remembered until they reset |
 | **Shared project notes** | Architecture, progress log and handoff notes that every connected tool can read and write |
@@ -116,6 +119,7 @@ A small prediction model, trained on about 3,000 marked answers, tries to tell f
 | `list_tasks` | List tasks filtered by project and/or status |
 | `get_project_context` | Read the shared project architecture, progress log, and handoff notes |
 | `update_project_context` | Write to specific context fields (only provided fields are updated) |
+| `request_change` | Send a result back to the team and say what should be different |
 | `plan_feature` | Plan a feature and create its tasks in one step, without the conversation. An unclear request returns a question |
 | `escalate_to_pm` | Escalate a blocked task to the PM LLM for a strategy pivot |
 | `retry_waiting_tasks` | Re-promote `waiting_quota` tasks to `ready` after quota recovery |
@@ -200,7 +204,9 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 | `DASHBOARD_USERNAME` | Yes | HTTP Basic Auth username for `/dashboard` |
 | `DASHBOARD_PASSWORD` | Yes | HTTP Basic Auth password for `/dashboard`. There is no default: without it the dashboard stays closed |
 | Keys for models | At least one | See [Free models](#free-models). You can also add them later on the Keys page |
-| `SWARM_WORKERS` | Optional | Tasks worked on at the same time, default 2. Each one works on another repository |
+| `SWARM_WORKERS` | Optional | Tasks worked on at the same time, default 2. Two tasks of one repository only if they change different files |
+| `SWARM_CHECKS_MINUTES` | Optional | How long the team waits for GitHub's checks before it asks you, default 20 |
+| `KEEP_AWAKE` | Optional | Render stops a free server without visitors after 15 minutes, also in the middle of a task. So the server visits itself while the team has work. `0` switches that off |
 | `DISCORD_WEBHOOK_URL` | Optional | Discord webhook for Sentinel alerts |
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram bot token for Sentinel alerts |
 | `TELEGRAM_CHAT_ID` | Optional | Telegram chat ID for Sentinel alerts |
@@ -219,14 +225,17 @@ core/pm_llm.py              Calls to models, and the project head
 core/plans.py               Conversations with the project head, up to the approval
 core/recording.py           Turns a finished job into a file for the replay page, and takes out keys and addresses
 core/planner.py             Turns answers into a draft, and a draft into tasks
+core/issues.py              Reads the issue on GitHub that a plan begins with
 core/task_manager.py        The queue: claims, dependencies, retries
 core/workers.py             Background work: the swarm, the watchdog, open pull requests
 core/swarm.py               One task from claim to merge
+core/progress.py            Unfinished work, and what people asked to be different
 core/agents.py              Jobs for coding tools on connected computers
 core/repo_map.py            Outline of a repository, picks the files that matter
 core/edits.py               Reads and applies the changes a model proposes
 core/qa_runner.py           Runs the tests
-core/git_agent.py           Git and the GitHub API
+core/isolation.py           Keeps the server's keys away from the code that is tested
+core/git_agent.py           Git and the GitHub API: pull requests, checks, reviews
 core/sentinel.py            Reviews, stalled tasks, common causes, alerts
 core/events.py              History of a task, signal for live updates
 core/quota_tracker.py       Used-up quotas of coding tools
