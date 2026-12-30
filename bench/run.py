@@ -3,6 +3,7 @@
     python bench/run.py verify                       check the tasks themselves with the solutions in this repository
     python bench/run.py tool codex                   measure a tool of the runner (docs/RUNNER.md)
     python bench/run.py model groq openai/gpt-oss-120b      measure one model through its API
+    python bench/run.py team                         measure the whole team of this repository, with the free keys from .env
     python bench/run.py judge                        judge the saved answers again, without asking anybody
     python bench/run.py show                         print the scoreboard
 
@@ -16,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -35,6 +37,9 @@ _spec = importlib.util.spec_from_file_location("orchestrator_runner", HERE.paren
 runner = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(runner)
 
+TEAM_IMAGE = "orchestrator-bench-team"
+TEAM_SECONDS = 50 * 60     # a little more than the team gives itself for one task
+TEAM_KEYS = ("GROQ_API_KEY", "FALLBACK_PM_KEY", "GEMINI_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY", "NVIDIA_API_KEY", "SAMBANOVA_API_KEY", "LLM_PROVIDERS")
 ANSWERS = HERE / "answers"            # stays on this computer, so that a changed test does not need new answers
 JUDGE = runner.Tool(name="judge", command="true", model="none")     # the container of the runner without any tool in it
 JUDGE_SECONDS = 90
@@ -160,6 +165,44 @@ def with_model(provider: str, model: str, task: Task) -> dict:
         runner._remove(folder)
 
 
+def build_team() -> str:
+    """An image with the team as it is on this disk, without .env and everything else that git ignores. Returns its version."""
+    def git(*args) -> bytes:
+        return subprocess.run(["git", *args], cwd=HERE.parent, check=True, capture_output=True).stdout
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name in sorted(set(git("ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"))):
+            # The hidden tests and the solutions stay outside, too.
+            if name and Path(name).name != ".env" and not name.startswith("bench/tasks/") and (HERE.parent / name).is_file():
+                tar.add(HERE.parent / name, name)
+    runner.say("Building the image for the team ...")
+    done = subprocess.run(["docker", "build", "--quiet", "-t", TEAM_IMAGE, "-f", "bench/Dockerfile", "-"], input=buffer.getvalue(), capture_output=True)
+    if done.returncode:
+        sys.exit(f"The image for the team could not be built:\n{done.stderr.decode(errors='replace')[-2000:]}")
+    return git("describe", "--always", "--dirty", "--exclude", "*").decode().strip()
+
+
+def with_team(task: Task) -> dict:
+    """Plan, code, tests, review and merge in one container, which is thrown away afterwards. So no task learns from another one."""
+    job = {"task": {k: getattr(task, k) for k in ("name", "title", "level", "text", "start")}, "keys": {name: value for name in TEAM_KEYS if (value := settings_of(name))}}
+    name = f"orchestrator-team-{uuid.uuid4().hex[:12]}"
+    try:
+        done = subprocess.run(["docker", "run", "--rm", "-i", "--init", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                               "--pids-limit", "512", "--memory", "3g", TEAM_IMAGE], input=json.dumps(job) + "\n", capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=TEAM_SECONDS)
+    except subprocess.TimeoutExpired:
+        runner.docker("kill", name, capture_output=True)
+        return {"problem": "timeout", "summary": "", "seconds": TEAM_SECONDS}
+    try:
+        answer = json.loads(done.stdout.strip().rpartition("\n")[2])
+    except ValueError:
+        raise NotMeasured(f"The container of the team stopped: {(done.stdout + done.stderr)[-600:]}")
+    if answer.get("problem") == "quota":
+        raise NotMeasured(f"The free quota is used up: {answer['summary'][:300]}")
+    return answer
+
+
 # ---- Measuring ----
 
 class Awake:
@@ -203,7 +246,10 @@ def note(task: Task, answer: dict) -> dict:
         why = "" if solved else reason(output)
     else:
         solved, why = False, {"timeout": "Took too long.", "unusable": f"Unusable answer: {answer['summary'][:200]}"}.get(answer["problem"], "Ended without a change.")
-    return {"solved": solved, "seconds": round(answer["seconds"], 1), "why": why}
+        if answer["problem"] == "gave up":
+            why = "The team stopped and asked for a person."
+    merged = {"merged": answer["merged"]} if "merged" in answer else {}       # what the team did not merge, a person would still see
+    return {"solved": solved, "seconds": round(answer["seconds"], 1), "why": why} | merged
 
 
 def measure(name: str, facts: dict, ask) -> None:
@@ -285,6 +331,8 @@ def main(args: list[str]) -> None:
         provider, model = rest
         measure(re.sub(r"[^a-z0-9.-]+", "-", f"{provider}-{model}".lower()), {"label": model, "kind": "model", "model": f"{provider}/{model}", "version": ""},
                 lambda task: with_model(provider, model, task))
+    elif command == "team" and not rest:
+        measure("team", {"label": "The whole team", "kind": "team", "model": "", "version": build_team()}, with_team)
     elif command == "judge" and not rest:
         judge_again()
     elif command == "show" and not rest:

@@ -24,6 +24,7 @@ You need Docker, as for the runner. Stop the runner first, so that two jobs do n
 ```bash
 python bench/run.py tool codex                        # a tool you added to the runner
 python bench/run.py model groq openai/gpt-oss-120b    # one model, with your key from .env
+python bench/run.py team                              # the whole team of this repository, with your free keys from .env
 python bench/run.py show                              # the scoreboard in the terminal
 ```
 
@@ -38,10 +39,24 @@ python bench/run.py show                              # the scoreboard in the te
 
 The results are in `bench/results` and belong to the repository. The web page only reads them.
 
+## The whole team
+
+Is a team of free models better than one free model? `team` gives each task to the real team: it reads the project, writes the change, runs the tests, lets another model review it, and repairs what they find. Only GitHub is played, by a repository on the disk.
+
+- **It never sees the hidden tests.** They and the solutions are left out of its container. It gets the text of the task and the project, like everybody else.
+- **It starts from nothing every time.** Each task has its own container and an empty database, so no task learns from another one.
+- **Its answer is what it would deliver:** the change that it merged, or the pull request that waits for a person. When it gives up, there is no answer.
+- **The results also say whether it merged the change itself.** A task that was merged but not solved is the most interesting line: tests and review let a mistake through.
+- The difficulty is set as a person would do it in the form: 2 for easy, 3 for medium, 4 for hard.
+- The keys are handed over through the input of the container. Its tests run code that models wrote, and that code could read variables.
+- The time includes waiting for the limits per minute, because the real team waits as well.
+
+One task takes several requests, so the 16 tasks can need more than one day of free quota. The same command goes on where it stopped.
+
 ## What the numbers do not say
 
 - **16 tasks are few.** Everybody has one try, and the same participant can do a little better or worse the next time. A lead of one or two tasks can be luck.
-- **Tools and models do not have the same job.** A tool may look around, run code and correct itself. A model gives one answer. The page says who is what. In the real team, models also get a second try and a review.
+- **Tools and models do not have the same job.** A tool may look around, run code and correct itself. A model gives one answer. The page says who is what. The whole team gets several tries and a review.
 - The time includes the start of the container for tools, and the network. Waiting for a limit is not counted.
 - The tasks are small projects written for this purpose. Work in a large, old code base is different.
 - The tasks are public. A model that is trained on this repository later may know the solutions.
