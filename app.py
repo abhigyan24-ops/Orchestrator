@@ -14,7 +14,7 @@ from api.routes import router as api_router
 from api.runner import router as runner_router
 from api.dashboard import router as dashboard_router
 from db.connection import apply_schema, init_pool, close_pool
-from core import plans
+from core import isolation, plans
 from core.router import router as model_router
 from core.workers import restore_swarm, workers
 
@@ -36,6 +36,7 @@ mcp_app = mcp.http_app(path="/mcp", transport="streamable-http")
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     """Lifecycle hook for FastAPI to manage the DB connection pool and startup checks."""
+    isolation.protect()
     db_url = os.environ.get("DATABASE_URL")
     if not db_url:
         raise RuntimeError("DATABASE_URL environment variable must be set")

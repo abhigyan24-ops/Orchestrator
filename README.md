@@ -46,7 +46,7 @@ This lets the whole team work on a small practice repository on your computer. W
 ### Limits
 
 - Free models do not match the best paid ones on hard tasks. Small, well described tasks work best.
-- The team's code runs on the server during tests. It runs in a copy without `.git`, without the server's environment variables and with a time limit, but **this is not a sandbox**: it runs as the same user, with network access. Run the server in a container if that matters to you.
+- The team's code runs on the server during tests. It runs in a copy without `.git`, without the server's environment variables and with a time limit. On Linux it also cannot read them from the running server (`core/isolation.py`), and the log says at startup how far that works on your system. **This is still not a sandbox**: it runs as the same user, with network access and the server's files. Run the server in a container if that matters to you.
 - Some free plans may use what you send for training. Read the terms before you use them on private code.
 - TypeScript test files need an `npm test` script. Without one, the task fails instead of passing untested.
 

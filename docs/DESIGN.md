@@ -165,6 +165,6 @@ The browser asks "has anything changed since version 41?" and the server holds t
 ## Limits
 
 - Free models do not match the best paid ones on hard tasks. Small, well described tasks work best.
-- The tests of a repository run on the server, in a copy without `.git` and without the server's environment variables. That is **not a sandbox**. Run the server in a container, and use it for repositories you trust.
+- The tests of a repository run on the server, in a copy without `.git` and without the server's environment variables. A clean environment alone is not enough: on Linux, programs of the same user can read each other's environment through `/proc`. So `core/isolation.py` closes the server process at startup, and gives the tests their own process list where the system allows it. The network and the files are still shared, so that is **not a sandbox**. Run the server in a container, and use it for repositories you trust.
 - Some free plans may train on what you send. Do not use them on private code without reading their terms.
 - Version numbers, quotas and results live in one server process. Run one instance.
