@@ -630,7 +630,12 @@ async function drawTeam() {
 // ---- Scoreboard ----
 
 const LEVELS = [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']];
-const named = row => row.kind === 'tool' ? row.label : shortModel(row.model);
+const named = row => row.kind === 'model' ? shortModel(row.model) : row.label;
+const JOB = {
+    team: () => 'All of them together: write, test, review and repair.',
+    tool: row => `Coding tool. It may look around and run code.${row.model ? ` Uses ${shortModel(row.model)}.` : ''}`,
+    model: row => `Model alone, with one answer. Reached through ${row.model.split('/')[0]}.`,
+};
 const duration = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : `${(s / 60).toFixed(1)} min`;
 
 async function drawScores() {
@@ -648,7 +653,7 @@ async function drawScores() {
             const measured = Object.keys(row.results).length;
             return h('li', {},
                 h('div', {}, h('h3', {}, named(row)),
-                    h('p', { class: 'about' }, row.kind === 'tool' ? 'Coding tool. It may look around and run code.' : 'Model alone, with one answer.', row.kind === 'tool' ? row.model && ` Uses ${shortModel(row.model)}.` : ` Reached through ${row.model.split('/')[0]}.`,
+                    h('p', { class: 'about' }, JOB[row.kind](row),
                         ` Usually ${duration(row.seconds)} per task.`, measured < tasks.length && ` ${plural(tasks.length - measured, 'task')} not measured yet.`)),
                 h('dl', {}, LEVELS.filter(([level]) => of(row, level).length).map(([level, name]) => {
                     const mine = of(row, level), solved = mine.filter(t => row.results[t.name].solved).length;
@@ -665,7 +670,8 @@ async function drawScores() {
         rows.map(row => {
             const missed = tasks.filter(t => row.results[t.name] && !row.results[t.name].solved);
             return h('details', { class: 'missed' }, h('summary', {}, `${named(row)}: ${missed.length ? plural(missed.length, 'task') : 'nothing'}`),
-                h('ul', {}, missed.map(t => h('li', {}, h('b', {}, t.title), ' ', row.results[t.name].why))));
+                h('ul', {}, missed.map(t => h('li', {}, h('b', {}, t.title), ' ', row.results[t.name].why,
+                    row.results[t.name].merged && ' Its own tests and its review did not notice, so it was merged.'))));
         }),
         h('p', { class: 'measured' }, `Measured ${[...new Set(rows.map(r => r.measured))].sort().join(', ')}. Tools and models change, so newer versions can do better or worse.`),
         picker && drawPicker(picker),
@@ -697,7 +703,7 @@ async function drawKeys() {
     }) }, 'Delete');
     return [
         h('div', { class: 'heading' }, h('h2', {}, 'Access to GitHub'),
-            h('p', {}, 'The team needs a token to push branches and open pull requests. Create a fine-grained token for one repository, with read and write access to contents and pull requests.')),
+            h('p', {}, 'The team needs a token to push branches and open pull requests. Create a fine-grained token for one repository, with read and write access to contents and pull requests. Let it also read actions and issues: then the team waits for the checks of the repository, and a plan can start from an issue.')),
         h('ul', { class: 'panel' }, h('li', {}, h('h3', {}, 'GitHub token'),
             h('div', {}, github.length ? github.map(k => h('p', { class: 'key' }, k.account_label, remove(k))) : h('p', {}, 'No token yet')),
             h('div', { class: 'tools' }, h('button', { onclick: () => keyForm({ name: 'GitHub PAT', label: 'GitHub' }, github) }, github.length ? 'Replace token' : 'Add token'),
