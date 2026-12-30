@@ -113,6 +113,7 @@ class Router:
         self._strikes: dict[str, int] = {}
         self._slow_until: dict[str, float] = {}            # provider -> until when its models are asked last
         self._record: dict[str, tuple[int, int]] = {}      # model id -> (passed, tried)
+        self.waiting: dict[int, tuple[int, str]] = {}      # task that waits for quota -> what no model could take: (tokens, family to avoid)
         self._calls: dict[str, deque] = defaultdict(deque) # model or provider id -> times of the calls of the last 24 hours
 
     # ---- Discover ----
@@ -326,6 +327,19 @@ class Router:
         now = time.monotonic()
         waits = [until - now for until, _ in self._resting.values() if until > now]
         return min(waits) if waits else None
+
+    def free_in(self, tokens: int = 0, avoid_family: str = "") -> Optional[float]:
+        """Seconds until a model can take such a request, 0 for right now. None when there is no model for it at all."""
+        now, rest = time.monotonic(), lambda key: self._resting.get(key, (0, ""))[0]
+        return min((max(0.0, rest(m.id) - now, rest(m.provider) - now) for p in self.providers.values() for m in p.models
+                    if self.limit(m) >= tokens and m.family != avoid_family), default=None)
+
+    def can_go_on(self, task_id: int) -> bool:
+        """Is there quota now for what this task waited for? After a restart nobody knows, so it is tried."""
+        if task_id in self.waiting and self.free_in(*self.waiting[task_id]):
+            return False
+        self.waiting.pop(task_id, None)
+        return True
 
     async def rate(self, call_id: Optional[int], model_id: str, outcome: str) -> None:
         """Remember what became of the code a model wrote."""

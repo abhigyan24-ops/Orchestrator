@@ -6,6 +6,7 @@ import os
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 
@@ -22,6 +23,10 @@ LLM_TIMEOUT_SECONDS = 90      # overloaded models hang, and another provider is 
 ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
 MAX_MODELS_PER_CALL = 8
 BACKUP_AFTER_SECONDS = 20     # then a second provider is asked as well, and the first good answer counts
+SHORT_WAIT_SECONDS = 90       # free plans have limits per minute. Waiting for those costs less than starting the task again
+
+# Calls that hang must not take the threads that git and the tests need. On a small server there are only five of those.
+_threads = ThreadPoolExecutor(32, "model")
 
 # Who is thinking right now, for the control room: key -> {role, model, task_id}
 at_work: dict[object, dict] = {}
@@ -32,11 +37,11 @@ current_task: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("cu
 
 
 class NoModelAvailable(RuntimeError):
-    """No model could answer. `temporary` is True when waiting is likely to help."""
+    """No model could answer. `temporary` is True when waiting is likely to help. The rest says what kind of request it was."""
 
-    def __init__(self, message: str, temporary: bool):
+    def __init__(self, message: str, temporary: bool, tokens: int = 0, avoid_family: str = ""):
         super().__init__(message)
-        self.temporary = temporary
+        self.temporary, self.tokens, self.avoid_family = temporary, tokens, avoid_family
 
 
 @dataclass
@@ -127,7 +132,7 @@ async def _ask(model: Model, messages: list[dict], role: str, require_json: bool
     """One call to one model. The router and the log learn how it went, even when nobody waits for the answer any more."""
     started = time.monotonic()
     try:
-        response = await asyncio.to_thread(_complete, model, messages, require_json, tokens)
+        response = await asyncio.get_running_loop().run_in_executor(_threads, _complete, model, messages, require_json, tokens)
         text = response.choices[0].message.content
         if not (text or "").strip():
             raise ValueError("The model returned an empty answer.")
@@ -154,10 +159,28 @@ async def call_llm(
 ) -> Reply:
     """Ask the best model that is free right now, and move on to the next one when it fails.
 
+    When all of them rest only for a moment, that moment is waited for.
+    """
+    await router.ready()
+    left = SHORT_WAIT_SECONDS
+    while True:
+        try:
+            return await _ask_around(messages, role, require_json, light, avoid_family, last)
+        except NoModelAvailable as e:
+            pause = router.free_in(e.tokens, avoid_family)
+            if not e.temporary or not pause or pause + 1 > left:
+                raise
+        print(f"LLM: every model for the {role} rests for {pause:.0f} seconds. Waiting for that.")
+        left -= pause + 1
+        await asyncio.sleep(pause + 1)
+
+
+async def _ask_around(messages: list[dict], role: str, require_json: bool, light: bool, avoid_family: str, last: tuple[str, ...]) -> Reply:
+    """Every free model once, best first.
+
     A model that takes long gets company: a model of another provider is asked too, and the first good answer wins.
     Never more than two at a time, and both count towards the quota.
     """
-    await router.ready()
     tokens = estimate_tokens(messages)
     needed = tokens + (1000 if light else ANSWER_TOKENS)
     candidates = router.candidates(needed, light, avoid_family, last, role)
@@ -222,7 +245,8 @@ async def call_llm(
             else "every model is resting after a limit" if temporary
             else f"no configured model can take about {needed} tokens"
         )
-    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary)
+    # Waiting helps only when there is a model that could take this request later.
+    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary and router.free_in(needed, avoid_family) is not None, needed, avoid_family)
 
 
 HEAD_PROMPT = """You are the project head of a small software team. Split a feature request into tasks for your team.

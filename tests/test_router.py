@@ -1,3 +1,4 @@
+import asyncio
 import types
 
 import litellm
@@ -115,6 +116,36 @@ async def test_when_nothing_is_left_the_error_says_whether_waiting_helps(monkeyp
     with pytest.raises(pm_llm.NoModelAvailable) as e:
         await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")
     assert not e.value.temporary
+
+
+@pytest.mark.asyncio
+async def test_a_limit_per_minute_is_waited_for_and_a_long_one_is_not(monkeypatch):
+    make(STRONG, monkeypatch=monkeypatch)
+    monkeypatch.setattr(pm_llm, "SHORT_WAIT_SECONDS", 5)
+    messages, waits = [{"role": "user", "content": "hi"}], ["0.1s", "0.1s"]
+
+    def completion(**options):
+        if waits:
+            raise Error(429, f"Please try again in {waits.pop()}")
+        return answer("hello")
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    assert (await pm_llm.call_llm(messages, "head")).text == "hello" and waits == []
+    waits.append("10m")
+    with pytest.raises(pm_llm.NoModelAvailable) as e:
+        await asyncio.wait_for(pm_llm.call_llm(messages, "head"), 5)
+    assert e.value.temporary and e.value.tokens >= pm_llm.ANSWER_TOKENS
+
+
+def test_when_a_model_is_free_for_a_request():
+    r = make(STRONG, OTHER)
+    assert r.free_in() == 0 and r.free_in(10 ** 9) is None
+    r.rest(STRONG.id, 100, "limit")
+    assert r.free_in() == 0 and 90 < r.free_in(avoid_family=OTHER.family) <= 100
+    r.waiting = {1: (0, OTHER.family), 2: (0, "")}
+    assert [r.can_go_on(n) for n in (1, 2, 3)] == [False, True, True] and list(r.waiting) == [1]
+    r.rest(STRONG.provider, 300, "key")          # whichever is longer counts
+    assert 290 < r.free_in(avoid_family=OTHER.family) <= 300
 
 
 def test_wait_times_are_read_from_messages():

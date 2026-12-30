@@ -5,6 +5,7 @@ import asyncpg
 from typing import AsyncGenerator
 from dotenv import load_dotenv
 
+from core import pm_llm
 from db.connection import init_pool, close_pool, apply_schema, apply_seed
 
 # Load environment variables for testing
@@ -53,5 +54,6 @@ async def db_conn(db_pool: asyncpg.Pool) -> AsyncGenerator[asyncpg.Connection, N
 def no_real_providers(monkeypatch):
     """Tests never reach a real provider or channel, whatever is in .env or the environment."""
     monkeypatch.setenv("LLM_PROVIDERS", "none")
+    monkeypatch.setattr(pm_llm, "SHORT_WAIT_SECONDS", 0)
     for name in ("DISCORD_WEBHOOK_URL", "TELEGRAM_BOT_TOKEN"):
         monkeypatch.setenv(name, "")
