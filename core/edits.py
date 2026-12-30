@@ -119,6 +119,32 @@ def parse_changes(reply: str) -> list[Change]:
     return list(changes.values())
 
 
+LOOK_PROMPT = """If you cannot do the task without seeing another file or a hidden part of one, do not guess. Answer with only this block,
+one line for each file, lines or word you need, and you get them:
+```show
+path/to/file.py
+path/to/long_file.py 120-260
+search name_of_something
+```"""
+
+
+def parse_looks(reply: str) -> list[tuple[str, Optional[tuple[int, int]]]]:
+    """What a model wants to see before it writes anything: (path, lines) or ("search word", None). Empty when the answer has changes."""
+    wanted = []
+    for block in FENCE.finditer(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)):
+        if block.group(2).strip().lower() != "show":
+            return []
+        for line in block.group(3).splitlines():
+            if word := re.match(r"\s*search\s+(\S.{1,80})$", line):
+                wanted.append((f"search {word.group(1).strip()}", None))
+            elif found := re.match(r"\s*(\S+?)(?:[\s:]+(\d+)\s*-\s*(\d+))?\s*$", line):
+                try:
+                    wanted.append((safe_path(found.group(1)), (int(found.group(2)), int(found.group(3))) if found.group(2) else None))
+                except EditError:
+                    pass
+    return wanted[:8]
+
+
 def _replace_once(text: str, search: str, replace: str, path: str) -> str:
     if not search.strip():
         raise EditError(f"{path}: SEARCH is empty. Copy the lines you want to change.")
@@ -180,18 +206,36 @@ def _check_tests_are_kept(path: str, original: Optional[str], text: Optional[str
         raise EditError(f"{path} had {len(old)} tests and would have {len(new)}. Keep the existing tests and add yours. Missing: {gone[:600]}")
 
 
-def apply_changes(root: str, changes: list[Change], shown: set[str], original: Optional[dict[str, Optional[str]]] = None) -> dict[str, Optional[str]]:
+def write_files(root: str, files: dict[str, Optional[str]]) -> None:
+    """Put these texts into the working copy, None deletes. A file keeps the line ends it has."""
+    for path, text in files.items():
+        full = _inside(root, path)
+        if text is None:
+            if os.path.exists(full):
+                os.remove(full)
+            continue
+        windows = os.path.exists(full) and b"\r\n" in open(full, "rb").read()
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8", newline="\r\n" if windows else "\n") as f:
+            f.write(text)
+
+
+def apply_changes(root: str, changes: list[Change], shown: set[str], original: Optional[dict[str, Optional[str]]] = None,
+                  partly: frozenset[str] | set[str] = frozenset()) -> dict[str, Optional[str]]:
     """Write the changes and return the new text per file, None for a deleted one.
 
     `original` holds the files as they were before the task, to notice tests that disappear.
 
     A file that the model has not been shown may not be replaced or deleted, because that would silently
-    throw away code it does not know about.
+    throw away code it does not know about. For the same reason a file it saw only `partly` can be changed in places,
+    but not replaced.
     """
     result: dict[str, Optional[str]] = {}
     for change in changes:
         full, old = _inside(root, change.path), read_text(root, change.path)
-        if os.path.exists(full) and change.path not in shown:
+        if os.path.exists(full) and change.path in partly and not change.pairs:
+            raise EditError(f"You have seen only parts of {change.path}. Change those with SEARCH/REPLACE, and do not write or delete the whole file.")
+        if os.path.exists(full) and change.path not in shown and change.path not in partly:
             raise EditError(f"{change.path} already exists and you have not seen it. It is shown to you now.")
         if change.delete:
             if old is None:
@@ -210,15 +254,7 @@ def apply_changes(root: str, changes: list[Change], shown: set[str], original: O
         # A marker the model misplaced. Files that had such lines before, like a guide to git, may keep them.
         if text and MARKER.search(text) and not MARKER.search(read_text(root, path) or ""):
             raise EditError(f"{path} would contain a leftover <<<<<<< or >>>>>>> line. Use the markers only around SEARCH and REPLACE.")
-    for path, text in result.items():
-        full = _inside(root, path)
-        if text is None:
-            os.remove(full)
-            continue
-        windows = os.path.exists(full) and b"\r\n" in open(full, "rb").read()
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w", encoding="utf-8", newline="\r\n" if windows else "\n") as f:
-            f.write(text)
+    write_files(root, result)
     return result
 
 

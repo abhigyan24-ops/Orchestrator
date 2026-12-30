@@ -1,7 +1,7 @@
 import pytest
 
-from core.edits import EditError, apply_changes, make_diff, parse_changes
-from core.repo_map import RepoMap, outline
+from core.edits import EditError, apply_changes, make_diff, parse_changes, parse_looks
+from core.repo_map import RepoMap, excerpt, outline, share
 
 APP = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"
 
@@ -114,3 +114,52 @@ def test_the_map_finds_the_files_that_matter(tmp_path):
     assert "logo.png" in repo.overview(1000) and "node_modules" not in repo.overview(1000)
     assert repo.choose(["mail.py", "made_up.py"], "invoice", 1000) == ["mail.py", "invoice.py"]
     assert len(repo.overview(40)) < 90 and "not listed" in repo.overview(30)
+
+
+def test_a_file_that_was_seen_in_parts_is_not_replaced(repo):
+    changes = parse_changes("```python app.py\nx = 1\n```")
+    with pytest.raises(EditError, match="only parts"):
+        apply_changes(str(repo), changes, set(), None, {"app.py"})
+    apply_changes(str(repo), parse_changes(edit("app.py", "    return a - b", "    return b - a")), set(), None, {"app.py"})
+    assert "return b - a" in (repo / "app.py").read_text()
+
+
+LONG = "import os\n\n" + "\n".join(f"\ndef part_{i}(x):\n" + "".join(f"    x += {n}\n" for n in range(30)) + "    return x\n" for i in range(40)) \
+    + "\n\n# Counts the money.\n@cached\ndef total_price(cart):\n    return sum(cart)\n"
+
+
+def test_an_excerpt_has_the_parts_that_matter_and_says_what_is_missing():
+    text = excerpt("shop/cart.py", LONG, 'The total price is wrong. File "shop/cart.py", line 300, in part_8', 3000)
+    assert len(text) <= 3000 and text.startswith("import os")
+    assert "# Counts the money.\n@cached\ndef total_price(cart):\n    return sum(cart)" in text and LONG.split("\n")[299] in text
+    kept = [line for line in text.split("\n") if not line.startswith("[...")]
+    assert all(line in LONG for line in kept)
+    # Every line is either there or counted as missing.
+    import re
+    missing = sum(int(b) - int(a) + 1 for a, b in re.findall(r"^\[\.\.\. lines (\d+)-(\d+) are not shown", text, re.M))
+    assert missing + len(kept) == len(LONG.split("\n"))
+    assert "def part_20" in excerpt("cart.py", LONG, "", 4000, [(LONG[:LONG.index("def part_20")].count("\n") + 1,) * 2])
+
+
+@pytest.mark.parametrize("path", ["a.js", "a.md", "a.txt", "broken.py", "a.css"])
+def test_an_excerpt_works_for_every_kind_of_file(path):
+    text = "\n".join(f"function part{i}() {{\n    call({i});\n}}\n" for i in range(400))
+    short = excerpt(path, text, "change part77", 3000)
+    assert len(short) <= 3200 and "are not shown" in short and "call(77);" in short
+    assert excerpt(path, "x" * 50_000, "x", 3000)
+
+
+def test_room_is_shared_between_files():
+    assert share({"small": 100, "huge": 50_000, "large": 9000, "medium": 3000}, 12_000) == {"small": 100, "huge": 4450, "large": 4450, "medium": 3000}
+    assert list(share({f"f{i}": 5000 for i in range(20)}, 12_000)) == [f"f{i}" for i in range(8)]
+    assert share({}, 100) == {} and share({"a": 10}, 5) == {"a": 5}
+
+
+@pytest.mark.parametrize("reply,wanted", [
+    ("Let me see.\n```show\ncore/a.py\ncore/b.py 10-20\ncore/c.py: 5 - 9\nsearch apply_schema\n```", [("core/a.py", None), ("core/b.py", (10, 20)), ("core/c.py", (5, 9)), ("search apply_schema", None)]),
+    ("```show\n../secret\n/etc/passwd\n.git/config\n```", []),
+    ("```show\na.py\n```\n```python a.py\nx = 1\n```", []),
+    ("No block.", []),
+])
+def test_requests_to_see_more(reply, wanted):
+    assert parse_looks(reply) == wanted
