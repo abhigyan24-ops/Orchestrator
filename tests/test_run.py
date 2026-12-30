@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from core import pm_llm, progress, sentinel, settings, swarm, task_manager, workers
+from core import events, pm_llm, progress, sentinel, settings, swarm, task_manager, workers
 from core.edits import apply_changes, parse_changes
 from core.git_agent import Checks, GitHubError, MergeRefused, Unreachable
 from core.models import TaskStatus
@@ -137,6 +137,7 @@ async def test_a_change_is_read_written_tested_reviewed_and_merged(bench):
     review = bench.models.prompts["reviewer"][0]
     assert "+def mul" in review and "Add mul(a, b)" in review               # the reviewer saw the change and the task
     assert dict(bench.models.options)["reviewer"]["avoid_family"] == "glm"
+    assert task.files == ["app.py", "tests/test_mul.py"]
     assert await kinds(task.id) == ["status", "status", "tests", "read", "code", "tests", "review", "pr", "status"]
 
 
@@ -591,6 +592,35 @@ async def test_the_default_branch_moves_in_the_moment_of_the_merge(bench, monkey
 
 
 @pytest.mark.asyncio
+async def test_two_tasks_that_finish_together_are_tested_together(bench, monkeypatch):
+    """Each passes alone. The second one is tested again, on top of the first, before it is merged."""
+    here, both = [], asyncio.Event()
+
+    async def wait_for_the_other(self, number):
+        here.append(number)
+        if len(here) == 2:
+            both.set()
+        try:
+            await asyncio.wait_for(both.wait(), 2)
+        except TimeoutError:
+            pass
+        return []
+
+    monkeypatch.setattr(LocalGitHub, "get_feedback", wait_for_the_other)
+    own = "```python {0}.py\n{0} = 1\n```\n```python tests/test_{0}.py\nfrom {0} import {0}\n\n\ndef test_{0}():\n    assert {0} == 1\n```"
+    bench.play([own.format("one"), own.format("two")])
+    tasks = [await task_manager.add_task("p", f"Part {n}", "backend", description="Add a number.", repo_url=URL, files=[f"{n}.py"]) for n in ("one", "two")]
+    claims = [await task_manager.claim_for_swarm() for _ in tasks]
+    await asyncio.gather(*(swarm.execute_task_with_swarm(*c) for c in claims))
+    for task in tasks:
+        task = await task_manager.get_task(task.id)
+        assert task.status == TaskStatus.DONE, task.result_summary
+    assert "one" in bench.show("one.py") and "two" in bench.show("two.py") and sorted(LocalGitHub.pulls) == [1, 2] and not swarm.merging
+    happened = [e["message"] for task in tasks for e in await events.history(task.id)]
+    assert happened.count("Tests passed on top of newer changes") == 1
+
+
+@pytest.mark.asyncio
 async def test_a_change_that_somebody_else_made_already_is_done(bench):
     async def somebody_does_the_same():
         folder = bench.folder / "same"
@@ -721,10 +751,10 @@ async def test_a_developer_can_ask_to_see_more(bench, monkeypatch):
     play = bench.models
     monkeypatch.setattr(swarm, "call_llm", lambda messages, role, **more: scout() if role == "scout" else play(messages, role, **more))
     monkeypatch.setattr(router, "prompt_budget", lambda: 4000)
-    task = await bench.run()
+    task = await bench.run(files=["part1.py", "new.py"])
     assert task.status == TaskStatus.DONE, task.result_summary
     first, second = play.prompts["developer"]
-    assert "def part2():\n    return 2" not in first
+    assert "def part1():\n    return 1" in first and "def part2():\n    return 2" not in first      # the plan named part1.py
     assert "def part2():\n    return 2" in second and "part3.py:1: def part3():" in second and "missing.py does not exist" in second
     assert "are not shown" in second and len(second) < 13_000
     assert (await task_manager.get_task(task.id)).retry_count == 0       # looking is not an attempt

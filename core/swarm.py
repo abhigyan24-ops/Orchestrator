@@ -13,6 +13,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
+from weakref import WeakValueDictionary
 
 from core import agents, context_manager, events, issues, pm_llm, progress, settings, team
 from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, make_diff, parse_changes, parse_looks, read_text, write_files
@@ -23,7 +24,7 @@ from core.qa_runner import check_default_branch, is_test_file, verify_and_run_ta
 from core.repo_map import RepoMap, excerpt, share
 from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
-from core.task_manager import TaskLost, get_task, keep_claim, update_task_status
+from core.task_manager import TaskLost, get_task, keep_claim, remember_files, update_task_status
 from db.connection import transaction
 
 HEARTBEAT_SECONDS = 60
@@ -362,7 +363,7 @@ class Run:
     async def explore(self) -> None:
         """Choose the files that a developer sees first."""
         repo, limit = self.repo, self.room()
-        asked: list[str] = []
+        asked = [f for f in self.task.files if f in repo.texts]       # what the project head expected
         if self.usable:
             asked = list(self.after)                       # there is a version already, so its files matter most
         elif sum(map(len, repo.texts.values())) <= min(limit, 24_000):
@@ -374,7 +375,7 @@ class Run:
                     {"role": "user", "content": f"{self.text}\n\nRepository:\n{repo.overview(12_000, self.text)}"},
                 ], role="scout", require_json=True, light=True)
                 data = parse_json_reply(reply.text)
-                asked = [f for f in data.get("files", []) if isinstance(f, str)][:8]
+                asked = [f for f in data.get("files", []) if isinstance(f, str)][:8] + asked
                 await self.step("plan", f"Scout ({reply.model.id}) looked around", str(data.get("plan") or ""))
             except (NoModelAvailable, ValueError, AttributeError) as e:
                 await self.step("plan", "Chose the files by keywords", str(e))
@@ -570,6 +571,7 @@ async def _write(run: Run) -> bool:
         return False
     run.files = list(dict.fromkeys([*(p for p, text in run.after.items() if text is not None), *run.files]))
     diff = make_diff(run.before, run.after)
+    await remember_files(task.id, run.claim, run.after)
     await run.step("code", f"{who} changed {len(changes)} file{'s' if len(changes) != 1 else ''}", diff)
     await update_task_status(task.id, TaskStatus.IN_PROGRESS, worker_provider=writer.model.id, claim=run.claim)
     if run.specialist != "docs" and not any(is_test_file(p) for p in run.after):
@@ -766,26 +768,31 @@ async def _deliver(run: Run, approved: Optional[bool], review: str, output: str)
     return True
 
 
+merging: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()       # repository -> one merge at a time
+
+
 async def _merge(run: Run, ask: list[str]) -> bool:
     """Merge what was tested. False when the default branch moved in this very moment, or when a person has to decide: then `ask` says why."""
     # Tests, reviews and checks take minutes. Whatever a person did in the meantime counts more.
     if not await settings.get("auto_merge"):
         ask.append("automatic merging is off")
         return False
-    run.check(await run.git.get_pr(run.pr[0]))
-    if await progress.unread(run.task.id, await run.git.get_feedback(run.pr[0])):
-        ask.append("somebody reviewed it on GitHub in the meantime")
-        return False
-    if await run.git.is_behind():
-        return False                     # two changes that pass alone can still break each other
-    await keep_claim(run.task.id, run.claim)
-    try:
-        await run.git.merge_pr(run.pr[0], f"Task #{run.task.id}: {run.task.title}", run.pushed, run.issue)
-    except (Conflict, Moved):
-        return False
-    except MergeRefused as e:
-        ask.append(str(e))
-        return False
+    # Two changes that pass alone can still break each other. So one is merged after the other, and the second is tested again.
+    async with merging.setdefault(run.git.repo_url.lower(), asyncio.Lock()):
+        run.check(await run.git.get_pr(run.pr[0]))
+        if await progress.unread(run.task.id, await run.git.get_feedback(run.pr[0])):
+            ask.append("somebody reviewed it on GitHub in the meantime")
+            return False
+        if await run.git.is_behind():
+            return False
+        await keep_claim(run.task.id, run.claim)
+        try:
+            await run.git.merge_pr(run.pr[0], f"Task #{run.task.id}: {run.task.title}", run.pushed, run.issue)
+        except (Conflict, Moved):
+            return False
+        except MergeRefused as e:
+            ask.append(str(e))
+            return False
     return True
 
 

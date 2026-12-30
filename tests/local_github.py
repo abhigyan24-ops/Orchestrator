@@ -51,8 +51,9 @@ class LocalGitHub(GitAgent):
         return "very-secret"
 
     async def create_pull_request(self, branch_name, title, body):
+        sha = await self._git("rev-parse", "HEAD")        # before the number is chosen: two tasks can open one at the same time
         number = next((n for n, p in self.pulls.items() if p.get("branch") == branch_name and p["state"] == "open"), len(self.pulls) + 1)
-        self.pulls[number] = {"merged": False, "state": "open", "sha": await self._git("rev-parse", "HEAD"), "title": title, "body": body, "branch": branch_name}
+        self.pulls[number] = {"merged": False, "state": "open", "sha": sha, "title": title, "body": body, "branch": branch_name}
         return number, f"{URL}/pull/{number}"
 
     checks: list[Checks] = []            # what GitHub's checks say, one after the other. The last one stays

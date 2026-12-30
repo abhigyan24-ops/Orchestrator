@@ -9,6 +9,7 @@ import pytest_asyncio
 from core import events, issues, planner, plans, pm_llm, task_manager
 from core.pm_llm import NoModelAvailable, Reply
 from core.router import Model
+from db.connection import transaction
 from tests.local_github import URL, LocalGitHub, make_remote
 
 QUESTION = {"reply": "", "question": "Should it be faster or easier to use?", "tasks": []}
@@ -307,6 +308,30 @@ async def test_the_mcp_tool_still_plans_in_one_step(head):
         assert reply["tasks_created"] == 2 and [t["title"] for t in reply["tasks"]] == ["Count the total", "Show the total"]
         assert "faster or easier" in json.loads((await ask()).content[0].text)["error"]
     assert len(await tasks_on_the_board()) == 2 and await plans.open_plans() == []
+
+
+async def test_tasks_with_different_files_are_worked_on_at_the_same_time(db_pool):
+    draft = planner.revise([], {"tasks": [
+        {"title": "A", "files": ["./app.py", "tests/test_app.py"]}, {"title": "B", "files": "page.html"}, {"title": "C", "files": ["c.py", "page.html"]},
+        {"title": "D", "files": ["d.py", "docs/"]}, {"title": "E", "files": ["../e.py"]}, {"title": "F"}]})
+    files = [["app.py", "tests/test_app.py"], ["page.html"], ["c.py", "page.html"], [], [], []]
+    assert [t["files"] for t in draft] == files
+    draft = planner.edit(draft, [{k: v for k, v in t.items() if k != "files"} | {"brief": "By a person."} for t in draft])       # the page does not send them
+    assert [t["files"] for t in draft] == files
+
+    async with transaction() as c:
+        tasks = {t.title: t.id for t in await planner.create_tasks("p", URL, "All of it", draft, c)}
+
+    async def take():
+        claimed = await task_manager.claim_for_swarm()
+        return next(title for title, id in tasks.items() if id == claimed[0]) if claimed else None
+
+    assert [await take() for _ in range(3)] == ["A", "B", None]
+    await task_manager.update_task_status(tasks["B"], "done")
+    assert [await take() for _ in range(2)] == ["C", None]
+    for title in "AC":
+        await task_manager.update_task_status(tasks[title], "done")
+    assert [await take() for _ in range(2)] == ["D", None]          # nobody knows what D changes, so it works alone
 
 
 # ---- A plan that begins with an issue on GitHub ----

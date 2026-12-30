@@ -548,6 +548,7 @@ function draftView(plan) {
             h('p', { class: 'facts' }, h('span', {}, h('i', { class: 'dot' }), roleTitle(developer(t.category))), h('span', {}, DIFFICULTY[t.complexity_score - 1][1]),
                 t.depends_on.length > 0 && h('span', {}, `Builds on ${t.depends_on.map(k => number.get(k)).sort((a, b) => a - b).join(', ')}`)),
             t.brief && h('p', { class: 'long' }, t.brief),
+            t.files?.length > 0 && h('p', { class: 'touches' }, `Files: ${t.files.join(', ')}`),
             t.acceptance_criteria && h('details', { open: true }, h('summary', {}, 'Done when'), h('p', { class: 'long' }, t.acceptance_criteria)),
             !plan.approved_at && h('div', { class: 'tools' },
                 h('button', { 'data-focus': `edit ${t.key}`, 'aria-label': `Edit: ${t.title}`, disabled: locked, onclick: () => draftForm(t) }, 'Edit'),
@@ -555,7 +556,8 @@ function draftView(plan) {
                 h('button', { 'data-focus': `remove ${t.key}`, class: 'quiet', 'aria-label': `Remove: ${t.title}`, disabled: locked, onclick: keep(() => saveDraft(tasks.filter(x => x !== t))) }, 'Remove'))))),
         !plan.approved_at && h('div', { class: 'tools' }, h('button', { 'data-focus': 'add', disabled: locked, onclick: () => draftForm(null) }, 'Add a task yourself')),
         !plan.approved_at && h('div', { class: 'approve' },
-            h('p', {}, board.swarm_enabled ? 'The team is on, so it starts as soon as you approve.' : 'After you approve, the tasks wait on the board until you switch the team on.'),
+            h('p', {}, board.swarm_enabled ? 'The team is on, so it starts as soon as you approve.' : 'After you approve, the tasks wait on the board until you switch the team on.',
+                sideBySide(tasks) && ' Tasks that touch different files are worked on at the same time.'),
             h('div', { class: 'tools' }, h('button', { class: 'primary', disabled: locked, onclick: run(async () => {
                 const { tasks: ids } = await post(`/plans/${plan.id}/approve`, { version: plan.version });
                 toast(`${plural(ids.length, 'task')} created.`);
@@ -577,6 +579,10 @@ function waitsFor(tasks, key, other, seen = new Set()) {
     const before = tasks.find(t => t.key === key)?.depends_on || [];
     return before.includes(other) || before.some(k => waitsFor(tasks, k, other, seen));
 }
+
+// Are there two tasks that the team can work on at the same time?
+const sideBySide = tasks => tasks.some((a, i) => a.files?.length && tasks.slice(i + 1).some(b => b.files?.length && !b.files.some(f => a.files.includes(f))
+    && !waitsFor(tasks, a.key, b.key) && !waitsFor(tasks, b.key, a.key)));
 
 function draftForm(task) {
     const tasks = talk.plan.tasks, version = talk.plan.version;

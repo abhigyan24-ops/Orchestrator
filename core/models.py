@@ -74,6 +74,7 @@ class Task(BaseModel):
     repo_url: Optional[str] = None
     branch: Optional[str] = None
     target_folder: Optional[str] = None
+    files: list[str] = []
     base_branch: str
     pr_url: Optional[str] = None
     result_summary: Optional[str] = None

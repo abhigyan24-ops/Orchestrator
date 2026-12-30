@@ -241,9 +241,12 @@ async def add_task(
     branch: Optional[str] = None, 
     target_folder: Optional[str] = None, 
     base_branch: str = 'main',
-    conn: Optional[Connection] = None
+    conn: Optional[Connection] = None,
+    files: Iterable[str] = (),
 ) -> Task:
-    """Add a new task. It is blocked until every task it depends on is done."""
+    """Add a new task. It is blocked until every task it depends on is done.
+
+    `files` are those it will probably change. Without them it is never worked on next to another task of its repository."""
     parents = [depends_on] if isinstance(depends_on, int) else list(dict.fromkeys(depends_on or []))
     if repo_url and "github.com" in repo_url:
         repo_url = normalize_repo_url(repo_url)
@@ -260,13 +263,13 @@ async def add_task(
             """
             INSERT INTO tasks (
                 project_id, title, category, description, brief, acceptance_criteria, complexity_score, status, 
-                depends_on, repo_url, branch, target_folder, base_branch
+                depends_on, repo_url, branch, target_folder, base_branch, files
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             RETURNING *
             """,
             project_id, title, category, description, brief, acceptance_criteria, complexity_score, status,
-            parents[0] if parents else None, repo_url, branch, target_folder, base_branch
+            parents[0] if parents else None, repo_url, branch, target_folder, base_branch, list(files)
         )
         await c.executemany(
             "INSERT INTO task_dependencies (task_id, depends_on_id) VALUES ($1, $2)", [(row["id"], p) for p in parents])
@@ -397,8 +400,8 @@ async def update_task_status(
 # ---- Tasks for the swarm ----
 
 async def claim_for_swarm() -> Optional[Tuple[int, str]]:
-    """Take the oldest ready task with a repository. One repository is never given to two workers at once,
-    because the second one would build on code that the first is about to change."""
+    """Take the oldest ready task with a repository. Two tasks of one repository are given out at the same time only when
+    they change different files. Otherwise the second one would build on code that the first is about to change."""
     token = uuid.uuid4().hex
     async with transaction() as c:
         await c.execute("SELECT pg_advisory_xact_lock(730502)")
@@ -410,6 +413,7 @@ async def claim_for_swarm() -> Optional[Tuple[int, str]]:
                 WHERE t.status = 'ready' AND t.repo_url IS NOT NULL AND NOT EXISTS (
                     SELECT 1 FROM tasks o
                     WHERE o.status = 'in_progress' AND o.claim_token IS NOT NULL AND lower(o.repo_url) = lower(t.repo_url)
+                        AND (cardinality(t.files) = 0 OR cardinality(o.files) = 0 OR t.files && o.files)
                 )
                 ORDER BY t.created_at, t.id LIMIT 1
                 FOR UPDATE SKIP LOCKED
@@ -429,6 +433,14 @@ async def keep_claim(task_id: int, claim: str) -> None:
             "UPDATE tasks SET updated_at = NOW() WHERE id = $1 AND claim_token = $2 RETURNING id", task_id, claim)
     if not held:
         raise TaskLost(f"Task {task_id} is no longer held by this run.")
+
+
+async def remember_files(task_id: int, claim: str, files: Iterable[str]) -> None:
+    """What a run really changes is more exact than the plan. It decides which other tasks can start next to this one."""
+    async with transaction() as c:
+        await c.execute(
+            "UPDATE tasks SET files = ARRAY(SELECT DISTINCT f FROM unnest(files || $3::text[]) f ORDER BY f) WHERE id = $1 AND claim_token = $2",
+            task_id, claim, list(files))
 
 
 async def recover_lost_tasks(silent_minutes: int = 5) -> int:

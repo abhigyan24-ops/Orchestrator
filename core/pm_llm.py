@@ -268,12 +268,14 @@ Rules:
 5. complexity_score: 1 or 2 is work for a junior developer, 3 to 5 needs a senior. Prefer several small tasks to one hard task.
 6. depends_on lists the exact titles of the tasks that must be finished first. Tasks that do not need each other's result must not
    depend on each other. No cycles.
-7. If the request does not say what should change, such as "make it better", do not invent work. Return no tasks, and in "question"
+7. files lists every file that a task will probably change or add, its tests too. Tasks with different files are worked on at the
+   same time. Leave it empty if you cannot tell.
+8. If the request does not say what should change, such as "make it better", do not invent work. Return no tasks, and in "question"
    ask for what is missing, with two or three concrete suggestions that fit this repository.
 
 Answer with JSON only:
 {"tasks": [{"title": "at most 80 characters", "category": "one of the categories", "brief": "what to build and where, 2 to 4 sentences",
-"acceptance_criteria": ["2 to 4 facts that can be checked"], "complexity_score": 1, "depends_on": []}], "question": ""}"""
+"acceptance_criteria": ["2 to 4 facts that can be checked"], "complexity_score": 1, "files": ["path/to/file"], "depends_on": []}], "question": ""}"""
 
 
 async def decompose_feature(project_id: str, feature_description: str, project_context: str, outline: str = "") -> list[dict]:
@@ -296,7 +298,7 @@ async def decompose_feature(project_id: str, feature_description: str, project_c
     return tasks
 
 
-TALK_PROMPT = HEAD_PROMPT[:HEAD_PROMPT.index("7. If the request")] + """7. Create no work that nobody asked for.
+TALK_PROMPT = HEAD_PROMPT[:HEAD_PROMPT.index("8. If the request")] + """8. Create no work that nobody asked for.
 
 You are talking with the person who wants the feature. Nothing is built before they approve your draft.
 - If you cannot tell what should change, or if a wrong guess would lead to the wrong feature, ask ONE short question with two or three
@@ -311,7 +313,7 @@ You are talking with the person who wants the feature. Nothing is built before t
 Answer with JSON only:
 {"reply": "what you say to the person", "question": "", "tasks": [{"key": "only for a task of the current draft", "title": "at most 80 characters",
 "category": "one of the categories", "brief": "what to build and where, 2 to 4 sentences", "acceptance_criteria": ["2 to 4 facts that can be checked"],
-"complexity_score": 1, "depends_on": ["keys or exact titles"]}], "remove": [], "order": ["all keys, only if the order should change"]}"""
+"complexity_score": 1, "files": ["path/to/file"], "depends_on": ["keys or exact titles"]}], "remove": [], "order": ["all keys, only if the order should change"]}"""
 ENOUGH_QUESTIONS = 3
 
 

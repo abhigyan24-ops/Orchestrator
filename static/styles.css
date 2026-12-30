@@ -260,6 +260,7 @@ pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; 
 .draft li { padding: 1rem 1.15rem; }
 .draft h3 { overflow-wrap: anywhere; }
 .draft li .facts { margin: .2rem 0 .6rem; font-size: .8125rem; }
+.draft .touches { margin-top: .6rem; font-size: .8125rem; color: var(--soft); overflow-wrap: anywhere; }
 .draft details { margin-top: .6rem; }
 .draft summary { font-weight: 500; }
 .draft li .tools { justify-content: flex-start; gap: .4rem; margin: .85rem 0 0; }

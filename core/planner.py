@@ -7,6 +7,7 @@ from typing import List, Optional
 from asyncpg import Connection
 
 from core import context_manager, pm_llm
+from core.edits import EditError, safe_path
 from core.git_agent import GitAgent
 from core.models import Task
 from core.repo_map import RepoMap
@@ -55,8 +56,8 @@ def order_by_dependency(plan: List[dict]) -> List[dict]:
 
 
 # ---- The draft ----
-# A draft is a list of tasks in the order of the work: key, title, category, brief, acceptance_criteria, complexity_score
-# and depends_on (keys). The key stays the same when the title changes.
+# A draft is a list of tasks in the order of the work: key, title, category, brief, acceptance_criteria, complexity_score,
+# files and depends_on (keys). The key stays the same when the title changes.
 
 MAX_TASKS = 20
 
@@ -64,6 +65,19 @@ MAX_TASKS = 20
 def _category(value) -> str:
     role = developer_for(_text(value))
     return "testing" if role == "tester" else role
+
+
+def _files(value) -> list[str]:
+    """The files a task will probably change. A whole folder says too little, and then nothing is known."""
+    paths = []
+    for name in map(str.strip, _strings(value)[:30]):
+        try:
+            paths.append(safe_path(name)[:200])
+        except EditError:
+            return []
+        if name.endswith("/") or "*" in name:
+            return []
+    return list(dict.fromkeys(paths))
 
 
 def _fields(raw: dict) -> dict:
@@ -76,12 +90,14 @@ def _fields(raw: dict) -> dict:
         fields["category"] = _category(raw["category"])
     if raw.get("complexity_score") is not None:
         fields["complexity_score"] = _complexity(raw["complexity_score"])
+    if raw.get("files") is not None:
+        fields["files"] = _files(raw["files"])
     return fields
 
 
 def _new_task(key: str, fields: dict) -> dict:
     return {"key": key, "title": "Untitled task", "category": "general", "brief": "", "acceptance_criteria": "",
-            "complexity_score": 1, "depends_on": []} | fields
+            "complexity_score": 1, "files": [], "depends_on": []} | fields
 
 
 def _new_key(used) -> str:
@@ -185,7 +201,7 @@ def edit(draft: list[dict], tasks: list[dict]) -> list[dict]:
     for raw in tasks[:MAX_TASKS]:
         used = {t["key"] for t in result}
         key = raw.get("key") if raw.get("key") in before and raw.get("key") not in used else _new_key([*before, *used])
-        result.append(_new_task(key, _fields(raw)) | {"depends_on": _strings(raw.get("depends_on"))})
+        result.append(_new_task(key, _fields({"files": before.get(key, {}).get("files")} | raw)) | {"depends_on": _strings(raw.get("depends_on"))})
     return _settle(result, before)
 
 
@@ -246,6 +262,7 @@ async def create_tasks(project_id: str, repo_url: Optional[str], request: str, d
             complexity_score=t["complexity_score"],
             depends_on=sorted(created[k].id for k in t["depends_on"]),
             repo_url=repo_url,
+            files=t.get("files", ()),
             conn=conn,
         )
     return list(created.values())
