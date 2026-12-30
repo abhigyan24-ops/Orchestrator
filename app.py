@@ -89,8 +89,8 @@ async def mcp_auth_middleware(request: Request, call_next):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
 
     response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith(("/static", "/replay")):
-        response.headers["Cache-Control"] = "no-cache"   # the browser asks whether a file changed, so an update shows at once
+    if request.url.path == "/" or request.url.path.startswith(("/static", "/replay", "/dashboard")):
+        response.headers.setdefault("Cache-Control", "no-cache")   # the browser asks whether a file changed, so an update shows at once
         response.headers["Content-Security-Policy"] = CONTENT_POLICY
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response
