@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -44,6 +45,30 @@ def test_generated_code_cannot_see_server_secrets(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", "secret-db")
     code, out = execute_test_command([sys.executable, "-c", "import os; print(os.environ.get('DATABASE_URL'))"], cwd=str(tmp_path))
     assert code == 0 and "secret-db" not in out
+
+
+def test_a_test_that_hangs_is_stopped_with_everything_it_started(tmp_path):
+    (tmp_path / "child.py").write_text("import time\nwhile True:\n    open('alive', 'a').write('x')\n    time.sleep(0.05)\n")
+    code, out = execute_test_command([sys.executable, "-c", "import subprocess, sys; print('started', flush=True); subprocess.run([sys.executable, 'child.py'])"],
+                                     cwd=str(tmp_path), timeout=3)
+    assert code == 124 and "started" in out and "timed out" in out
+    size = (tmp_path / "alive").stat().st_size
+    time.sleep(0.5)
+    assert size > 0 and (tmp_path / "alive").stat().st_size == size
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows ends such a program only after a time-out")
+def test_a_forgotten_background_program_does_not_stay(tmp_path):
+    (tmp_path / "child.py").write_text("import time\nwhile True:\n    open('alive', 'a').write('x')\n    time.sleep(0.05)\n")
+    code, _ = execute_test_command([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, 'child.py']); time.sleep(1)"], cwd=str(tmp_path))
+    size = (tmp_path / "alive").stat().st_size
+    time.sleep(0.5)
+    assert code == 0 and (tmp_path / "alive").stat().st_size == size
+
+
+def test_endless_output_is_cut_in_the_middle(tmp_path):
+    code, out = execute_test_command([sys.executable, "-c", "print('first')\nfor _ in range(5000): print('x' * 1000)\nprint('last')"], cwd=str(tmp_path))
+    assert code == 0 and out.startswith("first") and out.endswith("last") and "left out" in out and len(out) < 201_000
 
 
 @pytest.mark.asyncio

@@ -4,11 +4,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Tuple, List, Dict, Optional
 
+from core.isolation import separate
 from core.repo_map import list_files
 
 # The only variables that generated code can see. Everything else, such as DATABASE_URL, ENCRYPTION_KEY
@@ -259,31 +262,77 @@ INSTALL_TIMEOUT = 240
 TEST_TIMEOUT = int(os.environ.get("SWARM_TEST_TIMEOUT_SECONDS", "120"))
 
 
+OUTPUT_BYTES = 200_000
+
+
+class _Output:
+    """Keeps the beginning and the end of what a command prints. A test in an endless loop can print gigabytes."""
+
+    def __init__(self, limit: int = OUTPUT_BYTES):
+        self.half, self.first, self.last, self.lost = limit // 2, bytearray(), bytearray(), 0
+
+    def read(self, pipe) -> None:
+        with pipe:
+            while data := pipe.read1(65_536):
+                room = self.half - len(self.first)
+                self.first += data[:room]
+                self.last += data[room:]
+                if (extra := len(self.last) - self.half) > 0:
+                    self.lost += extra
+                    del self.last[:extra]
+
+    def text(self) -> str:
+        gap = f"\n[... {self.lost} characters left out ...]\n".encode() if self.lost else b""
+        return bytes(self.first + gap + self.last).decode("utf-8", "replace").replace("\r\n", "\n").strip()
+
+
+def _end(proc: subprocess.Popen) -> None:
+    """Stop a command and everything it started. npm, pytest and node start programs of their own, and those would run on forever."""
+    if os.name == "nt":
+        if proc.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    proc.kill()
+
+
+def _give_up_first(pid: int) -> None:
+    """When the memory runs out, Linux should stop the tests and not the server that started them."""
+    try:
+        with open(f"/proc/{pid}/oom_score_adj", "w") as f:
+            f.write("1000")
+    except OSError:
+        pass   # not Linux, or the command is over already
+
+
 def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None) -> Tuple[int, str]:
-    """Run a test command with timeout, capturing stdout and stderr combined."""
+    """Run a command with a time limit. Returns its exit code, and what it printed."""
     timeout = timeout or TEST_TIMEOUT
     # On Windows npm is npm.cmd, which only the full path finds.
-    cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
+    cmd = separate([shutil.which(cmd[0]) or cmd[0], *cmd[1:]])
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=clean_env(cwd),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-        output = proc.stdout
-        if proc.stderr:
-            output += "\n--- STDERR ---\n" + proc.stderr
-        return proc.returncode, output.strip()
-    except subprocess.TimeoutExpired:
-        return 124, f"ERROR: Test execution timed out after {timeout} seconds."
-    except Exception as e:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=clean_env(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            start_new_session=os.name != "nt")
+    except OSError as e:
         return 1, f"ERROR executing command {' '.join(cmd)}: {e}"
+    _give_up_first(proc.pid)
+    output = _Output()
+    reader = threading.Thread(target=output.read, args=(proc.stdout,), daemon=True)
+    reader.start()
+    try:
+        code = proc.wait(timeout)
+        problem = "\n\nERROR: The system stopped the tests, probably because they used too much memory." if code in (-9, 137) else ""
+    except subprocess.TimeoutExpired:
+        code, problem = 124, f"\n\nERROR: Test execution timed out after {timeout} seconds."
+    finally:
+        _end(proc)
+    proc.wait()
+    reader.join(5)   # a program that got away may still hold the pipe, and nobody waits for that one
+    return code, (output.text() + problem).strip()
 
 
 def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
