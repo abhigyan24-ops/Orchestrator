@@ -30,6 +30,29 @@ def test_an_edit_with_lost_indentation_still_fits(repo):
     assert (repo / "app.py").read_text().endswith("def sub(a, b):\n    if b:\n        return a - b\n    return a\n")
 
 
+def test_the_last_version_counts_when_a_model_corrects_itself(repo):
+    first = edit("app.py", "def add(a, b):\n    return a + b", "def add(a, b):\n    return sum(a, b)")
+    second = edit("app.py", "    return a + b", "    return sum((a, b))")
+    other = edit("app.py", "    return a - b", "    return b - a")
+    run(repo, f"{first}\nWait, that is wrong.\n{first}\n{other}\nOnly this line:\n{second}")
+    assert (repo / "app.py").read_text() == APP.replace("a + b", "sum((a, b))").replace("a - b", "b - a")
+    # The other way round: first one line, then the complete function.
+    (repo / "app.py").write_text(APP, newline="\n")
+    run(repo, f"{second}\n{first}")
+    assert (repo / "app.py").read_text() == APP.replace("a + b", "sum(a, b)")
+
+
+@pytest.mark.parametrize("first,second", [
+    (("def plus(a, b):\n    return a + b", "def plus(a, b):\n    return b + a"), ("    return a + b", "    return sum((a, b))")),       # copied wrongly
+    (("def add(a, b):\n    return a + b", "def add(a, b, c=0):\n    return a + b + c"), ("    return a + b", "    return b + a")),       # c would be lost
+    (("    return a + b", "    return b + a"), ("def add(a, b):\n    return a + b", "def add(a, b, c=0):\n    return a + b")),            # b + a would be lost
+])
+def test_no_change_is_dropped_in_silence(repo, first, second):
+    with pytest.raises(EditError, match="not in the file"):
+        run(repo, f"{edit('app.py', *first)}\n{edit('app.py', *second)}")
+    assert (repo / "app.py").read_text() == APP
+
+
 def test_empty_lines_around_the_search_do_not_matter(repo):
     run(repo, edit("app.py", "\n    return a - b\n\n", "\n    return b - a\n\n"))
     assert (repo / "app.py").read_text() == APP.replace("a - b", "b - a")

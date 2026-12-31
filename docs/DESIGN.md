@@ -178,7 +178,7 @@ Models answer with small search-and-replace blocks, or with whole new files ([co
 - a search-and-replace marker would be left in the file
 - a documentation task would change code
 
-Small models often solve the task and miss the form: they answer with a diff, forget the last line of a block, put the file name in the line above, or write a README whose own code blocks end the answer too early. Such answers are understood as long as there is only one way to read them, because asking again costs quota.
+Small models often solve the task and miss the form: they answer with a diff, forget the last line of a block, put the file name in the line above, or write a README whose own code blocks end the answer too early. Such answers are understood as long as there is only one way to read them, because asking again costs quota. When a model corrects itself in the same answer, its last version counts, unless a change that only the earlier version makes would be lost.
 
 Every task of a plan names the tasks of the colleagues and their files. When a small model only read that other tasks exist, it did the whole request half of the time.
 

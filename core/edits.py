@@ -313,6 +313,32 @@ def _replace_once(text: str, search: str, replace: str, path: str) -> str:
     raise EditError(f"{path}: the SEARCH text is not in the file. Copy the lines exactly as they are now.")
 
 
+def _corrects(later: tuple[str, str], earlier: tuple[str, str]) -> bool:
+    """Is the later replacement a new version of the earlier one? Not when that would lose a change that only the earlier one makes."""
+    (new, text), (old, first) = later, earlier
+    new, old = new.strip(), old.strip()
+    if not new or not old:
+        return False
+    if old in new:
+        return old not in text
+    before, found, after = old.partition(new)
+    return bool(found) and first.strip().startswith(before) and first.strip().endswith(after)
+
+
+def _replace_all(text: str, pairs: list[tuple[str, str]], path: str) -> str:
+    """The replacements in one file, in order. Some models correct themselves in the same answer: then the last version of a place counts."""
+    result = text
+    for n, (search, replace) in enumerate(pairs):
+        try:
+            result = _replace_once(result, search, replace, path)
+        except EditError:
+            others = [pair for pair in pairs[:n] if not _corrects((search, replace), pair)]
+            if len(others) == n:
+                raise
+            return _replace_all(text, others + pairs[n:], path)
+    return result
+
+
 def _inside(root: str, path: str) -> str:
     full = os.path.realpath(os.path.join(root, path))
     # The repository itself may contain links that lead somewhere else.
@@ -386,9 +412,7 @@ def apply_changes(root: str, changes: list[Change], shown: set[str], original: O
                 continue
             if old is None:
                 raise EditError(f"{change.path} does not exist. Write the whole file instead of SEARCH/REPLACE.")
-            for search, replace in change.pairs:
-                old = _replace_once(old, search, replace, change.path)
-            result[change.path] = old
+            result[change.path] = _replace_all(old, change.pairs, change.path)
         else:
             result[change.path] = change.content
     for path, text in result.items():
