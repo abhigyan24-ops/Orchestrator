@@ -64,6 +64,7 @@ async def test_the_team_delivers_what_it_merged(play):
     assert {name: answer["files"][name] for name in TASK.solution} == TASK.solution
     assert set(answer["files"]) == {*TASK.solution, "tests/test_more.py"}
     assert {c["role"] for c in answer["calls"]} == {"backend", "reviewer"} and TASK.text.splitlines()[0][:40] in seen
+    assert any("+def test_empty" in detail for _, detail in answer["story"]), "the saved answer has to explain the result"
     json.dumps(answer)
 
 
@@ -122,6 +123,7 @@ def test_the_image_holds_neither_secrets_nor_the_hidden_tests(monkeypatch):
     if real(["git", "rev-parse", "HEAD"], cwd=bench.HERE.parent, capture_output=True).returncode:
         pytest.skip("this copy has no git history")
     assert bench.build_team()
+    assert tarfile.open(fileobj=io.BytesIO(seen["input"][:1024])).next(), "Docker looks no further, and would not see an archive"
     names = tarfile.open(fileobj=io.BytesIO(seen["input"])).getnames()
     assert {"bench/Dockerfile", "bench/team.py", "core/swarm.py", "requirements.txt"} <= set(names)
     assert not [n for n in names if n.endswith(".env") or n.startswith("bench/tasks/")]

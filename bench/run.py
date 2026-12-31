@@ -121,6 +121,21 @@ def settings_of(name: str) -> str:
     return found.group(1).strip().strip("'\"") if found else ""
 
 
+def read_reply(task: Task, reply: str, seconds: float, finished: bool = False) -> dict:
+    """The files that a model wants to change. Its answer is read in the same way as the answers of the orchestrator's developers."""
+    folder = Path(tempfile.mkdtemp(prefix="orchestrator_answer_"))
+    try:
+        for path, text in task.start.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text, encoding="utf-8", newline="\n")
+        files = apply_changes(str(folder), parse_changes(reply, finished), set(task.start), dict(task.start))
+        return {"files": files, "seconds": seconds, "reply": reply, "finished": finished}
+    except ValueError as e:
+        return {"problem": "unusable", "summary": f"{e}", "seconds": seconds, "reply": reply, "finished": finished}
+    finally:
+        runner._remove(folder)
+
+
 def with_model(provider: str, model: str, task: Task) -> dict:
     """One request with the same instructions that the developers of the orchestrator get, and no second try."""
     address, names = API[provider]
@@ -152,17 +167,7 @@ def with_model(provider: str, model: str, task: Task) -> dict:
             raise NotMeasured(f"{provider} cannot be reached: {e}")
     else:
         raise NotMeasured(f"{provider} is busy: {text}")
-    seconds, reply = time.monotonic() - started, choice["message"].get("content") or ""
-    folder = Path(tempfile.mkdtemp(prefix="orchestrator_answer_"))
-    try:
-        for path, text in task.start.items():
-            (folder / path).parent.mkdir(parents=True, exist_ok=True)
-            (folder / path).write_text(text, encoding="utf-8", newline="\n")
-        return {"files": apply_changes(str(folder), parse_changes(reply), set(task.start), dict(task.start)), "seconds": seconds, "summary": reply}
-    except ValueError as e:
-        return {"problem": "unusable", "summary": f"{e}", "seconds": seconds, "reply": reply}
-    finally:
-        runner._remove(folder)
+    return read_reply(task, choice["message"].get("content") or "", time.monotonic() - started, choice.get("finish_reason") == "stop")
 
 
 def build_team() -> str:
@@ -171,7 +176,8 @@ def build_team() -> str:
         return subprocess.run(["git", *args], cwd=HERE.parent, check=True, capture_output=True).stdout
 
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as tar:
+    # Docker looks at the first 1024 bytes only. Python's own format begins with extra headers, and then Docker sees no archive.
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name in sorted(set(git("ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"))):
             # The hidden tests and the solutions stay outside, too.
             if name and Path(name).name != ".env" and not name.startswith("bench/tasks/") and (HERE.parent / name).is_file():
@@ -296,14 +302,23 @@ def verify() -> bool:
 
 
 def judge_again() -> None:
+    """With the tests, and the way to read a model's answer, as they are now."""
     tasks = {task.name: task for task in all_tasks()}
+
+    def look(name: str, answer: dict, kind: str) -> dict:
+        # The first measurements kept the reply of a usable answer as its summary.
+        if kind == "model" and (reply := answer.get("reply") or "files" in answer and answer["summary"]):
+            answer = read_reply(tasks[name], reply, answer["seconds"], answer.get("finished", False))
+        return note(tasks[name], answer)
+
     for path in sorted(ANSWERS.glob("*.json")):
-        record = load(RESULTS / path.name)
-        for name, answer in load(path).items():
-            new = note(tasks[name], answer)
-            if new != record["results"].get(name):
-                print(f"{path.stem}: {name} is now {'solved' if new['solved'] else 'not solved'}. {new['why']}")
-            record["results"][name] = new
+        record, answers = load(RESULTS / path.name), load(path)
+        with ThreadPoolExecutor(3) as pool:
+            again = pool.map(lambda name: look(name, answers[name], record["kind"]), answers)
+            for name, new in zip(answers, again):
+                if new != record["results"].get(name):
+                    print(f"{path.stem}: {name} is now {'solved' if new['solved'] else 'not solved'}. {new['why']}")
+                record["results"][name] = new
         save(RESULTS / path.name, record)
 
 

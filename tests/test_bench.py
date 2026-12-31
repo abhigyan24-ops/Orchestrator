@@ -120,6 +120,20 @@ def test_one_answer_of_a_model(monkeypatch, reply, key):
     assert key in answer and "test-key" not in json.dumps(answer)
 
 
+def test_the_judge_reads_the_saved_answers_of_models_again(places, monkeypatch, capsys):
+    """The reader learns more forms over time, and then it has to help everybody. No model is asked."""
+    monkeypatch.setattr(bench, "judge", lambda task, changes: ("textkit/slug.py" in changes, ""))
+    monkeypatch.setattr(bench.urllib.request, "urlopen", lambda *a, **k: pytest.fail("it asked a model"))
+    reply, before = "```python path/to/textkit/slug.py\nx = 1\n```", {"solved": False, "seconds": 2, "why": "The tests could not run with this answer."}
+    first_way = {"files": {"path/to/textkit/slug.py": "x = 1\n"}, "seconds": 2, "summary": reply}
+    for name, kind in (("alone", "model"), ("tool", "tool")):
+        bench.save(bench.RESULTS / f"{name}.json", {"label": name, "kind": kind, "model": "", "version": "", "results": {"01-slug": before, "02-cart": before}})
+        bench.save(bench.ANSWERS / f"{name}.json", {"01-slug": first_way, "02-cart": {"problem": "unusable", "summary": "It called a tool that does not exist.", "seconds": 2}})
+    bench.judge_again()
+    solved = {row["name"]: [r["solved"] for r in row["results"].values()] for row in board.overview()["rows"]}
+    assert solved == {"alone": [True, False], "tool": [False, False]} and "alone: 01-slug is now solved" in capsys.readouterr().out
+
+
 def test_a_request_that_is_too_large_does_not_wait(monkeypatch):
     def refuse(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 429, "", {}, io.BytesIO(b"Request too large for model"))

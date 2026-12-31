@@ -638,7 +638,7 @@ async function drawTeam() {
 const LEVELS = [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']];
 const named = row => row.kind === 'model' ? shortModel(row.model) : row.label;
 const JOB = {
-    team: () => 'All of them together: write, test, review and repair.',
+    team: row => `All of them together: write, test, review and repair.${row.model ? ` Models from ${row.model}.` : ''}`,
     tool: row => `Coding tool. It may look around and run code.${row.model ? ` Uses ${shortModel(row.model)}.` : ''}`,
     model: row => `Model alone, with one answer. Reached through ${row.model.split('/')[0]}.`,
 };

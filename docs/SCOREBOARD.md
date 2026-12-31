@@ -35,7 +35,7 @@ python bench/run.py show                              # the scoreboard in the te
 - **A participant can be incomplete.** The page then says how many tasks are not measured yet. The tasks go from easy to hard, so the missing ones are the hard ones: 11 of 11 is not better than 14 of 16.
 - **A plan can be too small for a model.** Groq's free plan allows Qwen 3.8 27B only 1,000 answer tokens a minute, so most tasks cannot be asked. It is not on the board, because that says nothing about the model.
 - To measure again from the beginning, delete the participant's file in `bench/results` first.
-- When a test turns out to be wrong, correct it and run `python bench/run.py judge`. It judges the saved answers again and asks nobody.
+- When a test turns out to be wrong, correct it and run `python bench/run.py judge`. It judges the saved answers again and asks nobody. It also reads the answers of models again, so that a better way to read them helps the single models as much as the team.
 
 The results are in `bench/results` and belong to the repository. The web page only reads them.
 
@@ -45,6 +45,7 @@ Is a team of free models better than one free model? `team` gives each task to t
 
 - **It never sees the hidden tests.** They and the solutions are left out of its container. It gets the text of the task and the project, like everybody else.
 - **It starts from nothing every time.** Each task has its own container and an empty database, so no task learns from another one.
+- **Its models are those that your keys give it.** The page names the providers. `LLM_PROVIDERS=groq` limits the team to one of them.
 - **Its answer is what it would deliver:** the change that it merged, or the pull request that waits for a person. When it gives up, there is no answer.
 - **The results also say whether it merged the change itself.** A task that was merged but not solved is the most interesting line: tests and review let a mistake through.
 - The difficulty is set as a person would do it in the form: 2 for easy, 3 for medium, 4 for hard.

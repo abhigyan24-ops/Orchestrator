@@ -47,7 +47,7 @@ async def work_on(task, folder: Path) -> dict:
     claimed = await task_manager.claim_for_swarm()
     await swarm.execute_task_with_swarm(*claimed)
     seconds, done = time.monotonic() - started, await task_manager.get_task(added.id)
-    story = [e["message"] for e in await events.history(added.id)]
+    story = [(e["message"], e["detail"] or "") for e in await events.history(added.id)]
     async with get_connection() as c:
         calls = [dict(r) for r in await c.fetch("SELECT role, provider, model, ok, prompt_tokens + completion_tokens AS tokens FROM llm_calls WHERE task_id = $1 ORDER BY id", added.id)]
     facts = {"seconds": seconds, "status": done.status.value, "summary": done.result_summary or "", "story": story, "calls": calls}
@@ -73,7 +73,8 @@ async def main(job: dict) -> dict:
         if not router.candidates():
             return {"problem": "quota", "summary": "No provider gave a model. Are the keys right?", "seconds": 0}
         with tempfile.TemporaryDirectory(prefix="team_", ignore_cleanup_errors=True) as folder:
-            return await work_on(Task(**job["task"]), Path(folder))
+            answer = await work_on(Task(**job["task"]), Path(folder))
+        return answer | {"uses": ", ".join(p.label for p in router.providers.values() if p.models)}
     finally:
         await close_pool()
 
