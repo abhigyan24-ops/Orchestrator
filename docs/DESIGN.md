@@ -203,6 +203,7 @@ The state lives in PostgreSQL, not in memory.
 - A task can depend on several others. It becomes ready when the last of them is done, also when two finish at the same moment.
 - Every step is stored as an event. The task page in the control room is that list.
 - Database changes run at startup, once each, under a lock.
+- Every query names its columns instead of `*`. Neon's connection pooler remembers queries by their text, also when the server restarts, and after a new column PostgreSQL refuses to run a remembered `SELECT *`. That took the live board down once, so the tests have a stand-in for the pooler.
 
 ## Live updates
 

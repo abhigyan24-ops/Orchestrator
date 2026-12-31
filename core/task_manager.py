@@ -15,8 +15,10 @@ from core.credential_manager import get_next_credential, mark_credential_exhaust
 
 SWARM = "Swarm"
 MAX_RECOVERIES = 2
-WITH_DEPENDENCIES = """
-    SELECT t.*, ARRAY(SELECT depends_on_id FROM task_dependencies d WHERE d.task_id = t.id ORDER BY 1) AS dependencies
+# By name, never `*`. A connection pooler knows a query by its text, and it still remembers the one from before an update of the tables.
+TASK_COLUMNS = ", ".join(name for name in Task.model_fields if name != "dependencies")
+WITH_DEPENDENCIES = f"""
+    SELECT {TASK_COLUMNS}, ARRAY(SELECT depends_on_id FROM task_dependencies d WHERE d.task_id = t.id ORDER BY 1) AS dependencies
     FROM tasks t
 """
 
@@ -83,7 +85,7 @@ async def get_next_task(
         assigned_model = available_models[0] if available_models else ""
 
         # Finding and claiming the task is one statement, so two tools can never get the same one.
-        updated = await c.fetchrow(
+        task_id = await c.fetchval(
             """
             UPDATE tasks
             SET status = 'in_progress', assigned_tool = $1::text, assigned_model = $2::text, updated_at = NOW()
@@ -94,14 +96,14 @@ async def get_next_task(
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING *
+            RETURNING id
             """,
             tool_name, assigned_model, project_id, max_tier
         )
-        if not updated:
+        if not task_id:
             return None
-        await events.record(updated["id"], "status", f"Taken by {tool_name}" + (f" ({assigned_model})" if assigned_model else ""), conn=c)
-        return await get_task(updated["id"], conn=c)
+        await events.record(task_id, "status", f"Taken by {tool_name}" + (f" ({assigned_model})" if assigned_model else ""), conn=c)
+        return await get_task(task_id, conn=c)
 
     if conn:
         return await _execute(conn)
@@ -124,11 +126,10 @@ async def report_progress(
 ) -> str:
     """Report progress on a task. Handles success dependency unblocking and quota exhaustion fallback."""
     async def _execute(c: Connection):
-        task_row = await c.fetchrow("SELECT * FROM tasks WHERE id = $1", task_id)
-        if not task_row:
+        task = await get_task(task_id, conn=c)
+        if not task:
             return f"Error: Task {task_id} not found."
-            
-        task = Task(**dict(task_row))
+
         t_name = task.assigned_tool or "unknown"
         m_name = task.assigned_model or ""
 
@@ -260,13 +261,13 @@ async def add_task(
         status = 'ready' if all(s == 'done' for s in found.values()) else 'blocked'
 
         row = await c.fetchrow(
-            """
+            f"""
             INSERT INTO tasks (
                 project_id, title, category, description, brief, acceptance_criteria, complexity_score, status, 
                 depends_on, repo_url, branch, target_folder, base_branch, files
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-            RETURNING *
+            RETURNING {TASK_COLUMNS}
             """,
             project_id, title, category, description, brief, acceptance_criteria, complexity_score, status,
             parents[0] if parents else None, repo_url, branch, target_folder, base_branch, list(files)

@@ -250,5 +250,5 @@ runner/                     The program for a connected computer: tools and thei
 bench/                      The scoreboard: tasks, hidden tests, results
 picker/                     The trained model: collecting answers, training, exam
 scripts/try_team.py         The whole team on a practice repository
-tests/                      Real git, real tests and a real database. Only the models and the GitHub API are played
+tests/                      Real git, real tests and a real database. Only the models, the GitHub API and Neon's connection pooler are played
 ```

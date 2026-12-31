@@ -47,7 +47,8 @@ async def record(plan_id: int) -> dict:
     if not plan["approved_at"]:
         raise plans.Conflict("Only an approved plan can be recorded.")
     async with transaction() as c:
-        tasks = await c.fetch("SELECT * FROM tasks WHERE plan_id = $1 ORDER BY id", plan_id)
+        tasks = await c.fetch(
+            "SELECT id, title, category, status, complexity_score, pr_url, brief, acceptance_criteria FROM tasks WHERE plan_id = $1 ORDER BY id", plan_id)
         ids = [t["id"] for t in tasks]
         parents = await c.fetch("SELECT task_id, depends_on_id FROM task_dependencies WHERE task_id = ANY($1::int[]) ORDER BY 1, 2", ids)
         history = await c.fetch("SELECT task_id, kind, message, detail, created_at FROM task_events WHERE task_id = ANY($1::int[]) ORDER BY created_at, id", ids)

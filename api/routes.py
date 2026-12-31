@@ -10,7 +10,7 @@ from core.git_agent import Conflict, GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
 from core.router import router as model_router
-from core.task_manager import TaskLost, WITH_DEPENDENCIES, add_task, ask_for_change, cancel_task, get_task, make_it_fit, retry_task, update_task_status
+from core.task_manager import TASK_COLUMNS, TaskLost, WITH_DEPENDENCIES, add_task, ask_for_change, cancel_task, get_task, make_it_fit, retry_task, update_task_status
 from core.workers import sync_pull_requests, workers
 from mcp_server.auth import verify_token
 
@@ -132,15 +132,14 @@ async def get_board():
     version = events.version()
     async with get_connection() as conn:
         tasks = await conn.fetch(f"""
-            SELECT * FROM ({WITH_DEPENDENCIES}) t
-            WHERE status NOT IN ('done', 'cancelled') OR updated_at > NOW() - INTERVAL '30 days'
+            {WITH_DEPENDENCIES} WHERE status NOT IN ('done', 'cancelled') OR updated_at > NOW() - INTERVAL '30 days'
             ORDER BY id LIMIT 500
         """)
         latest = await conn.fetch("""
             SELECT DISTINCT ON (e.task_id) e.task_id, e.message, e.created_at
             FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.status = 'in_progress' ORDER BY e.task_id, e.id DESC
         """)
-    hidden = ("claim_token", "result_summary", "description", "brief", "acceptance_criteria", "partial_summary")
+    hidden = ("result_summary", "description", "brief", "acceptance_criteria", "partial_summary")
     return {
         "version": version,
         "tasks": [{k: v for k, v in dict(t).items() if k not in hidden} for t in tasks],
@@ -162,8 +161,7 @@ async def wait_for_changes(since: int = -1):
 async def get_tasks():
     """Get all tasks for the dashboard."""
     async with get_connection() as conn:
-        rows = await conn.fetch("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100")
-        return [{k: v for k, v in dict(r).items() if k != "claim_token"} for r in rows]
+        return [dict(r) for r in await conn.fetch(f"SELECT {TASK_COLUMNS} FROM tasks ORDER BY created_at DESC LIMIT 100")]
 
 
 @router.get("/tasks/{task_id}")

@@ -17,6 +17,7 @@ from core.models import Task
 from db.connection import after_commit, transaction
 
 MAX_MESSAGE = 4000
+COLUMNS = "id, project_id, repo_url, issue, outline, outline_at, tasks, version, turn, error, approved_at, updated_at"
 OUTLINE_CHARS = 6000             # with this the first turn still fits into Groq's 8,000 tokens per request
 OUTLINE_AGE = timedelta(hours=1)
 BLIND = ("I could not read the repository, so the project head plans without seeing it. "
@@ -43,7 +44,7 @@ async def _say(c: Connection, plan_id: int, author: str, text: str, asks: bool =
 
 async def _load(plan_id: int, conn: Optional[Connection] = None) -> tuple[dict, list[dict]]:
     async with transaction(conn) as c:
-        row = await c.fetchrow("SELECT * FROM plans WHERE id = $1", plan_id)
+        row = await c.fetchrow(f"SELECT {COLUMNS} FROM plans WHERE id = $1", plan_id)
         if not row:
             raise LookupError(f"Plan {plan_id} not found.")
         messages = await c.fetch("SELECT id, author, text, asks, created_at FROM plan_messages WHERE plan_id = $1 ORDER BY id", plan_id)
@@ -52,7 +53,7 @@ async def _load(plan_id: int, conn: Optional[Connection] = None) -> tuple[dict, 
 
 async def _lock(c: Connection, plan_id: int, version: Optional[int] = None) -> dict:
     """The plan, locked for a change by a person."""
-    row = await c.fetchrow("SELECT * FROM plans WHERE id = $1 FOR UPDATE", plan_id)
+    row = await c.fetchrow(f"SELECT {COLUMNS} FROM plans WHERE id = $1 FOR UPDATE", plan_id)
     if not row:
         raise LookupError(f"Plan {plan_id} not found.")
     if row["approved_at"]:

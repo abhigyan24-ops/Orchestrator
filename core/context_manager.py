@@ -51,7 +51,7 @@ async def upsert_context(
                 progress_log = COALESCE($3, project_context.progress_log),
                 handoff_notes = COALESCE($4, project_context.handoff_notes),
                 updated_at = NOW()
-            RETURNING *
+            RETURNING project_id, architecture, progress_log, handoff_notes, updated_at
             """,
             project_id, architecture, progress_log, handoff_notes
         )
