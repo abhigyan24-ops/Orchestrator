@@ -73,7 +73,10 @@ class LocalGitHub(GitAgent):
     async def get_pr(self, pr_number):
         pull = self.pulls[pr_number]
         if self.bare and pull["state"] == "open" and "branch" in pull:
-            pull["sha"] = git("rev-parse", pull["branch"], cwd=self.bare)
+            if git("branch", "--list", pull["branch"], cwd=self.bare):
+                pull["sha"] = git("rev-parse", pull["branch"], cwd=self.bare)
+            else:
+                pull["state"] = "closed"             # that is what GitHub does when somebody deletes the branch
         return pull
 
     async def merge_pr(self, pr_number, title, tested_sha, message=""):

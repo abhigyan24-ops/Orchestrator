@@ -217,6 +217,33 @@ async def test_git_tries_again_when_the_connection_was_the_problem(tmp_path, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message,tries", [
+    ("fatal: couldn't find remote ref feature/x", 0),
+    ("fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 429", 3),
+    ("fatal: unable to access 'https://github.com/a/b.git/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443", 3),
+    ("fatal: Authentication failed for 'https://github.com/a/b.git/'", 1),
+])
+async def test_only_a_missing_branch_counts_as_gone(tmp_path, monkeypatch, remote, message, tries):
+    calls = []
+
+    def run(args, **options):
+        calls.append(args[1])
+        return subprocess.CompletedProcess(args, 128, "", message)
+
+    monkeypatch.setattr(git_agent, "PAUSES", (0, 0))
+    monkeypatch.setattr(git_agent.subprocess, "run", run)
+    agent = make_agent(tmp_path, "work")
+    if not tries:
+        assert await agent.fetch_branch("feature/x") is None
+        return
+    for ask in (agent.fetch_branch("feature/x"), agent.create_branch("feature/x"), agent.rebase_on_base()):
+        calls.clear()
+        with pytest.raises(git_agent.Unreachable):
+            await ask
+        assert calls == ["fetch"] * tries
+
+
+@pytest.mark.asyncio
 async def test_git_that_hangs_is_stopped(tmp_path, monkeypatch, remote):
     def run(args, **options):
         raise subprocess.TimeoutExpired(args, options["timeout"])

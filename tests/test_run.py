@@ -538,24 +538,42 @@ async def test_trying_again_keeps_what_a_person_added(bench, pushed):
 
 
 @pytest.mark.asyncio
-async def test_a_good_pull_request_survives_an_outage_of_github(bench, monkeypatch):
+@pytest.mark.parametrize("answer,status", [
+    ("The requested URL returned error: 502", "waiting_quota"),
+    ("Authentication failed for 'https://github.com/someone/demo.git/'", "waiting_quota"),
+    ("something that git never said before", "waiting_quota"),
+    ("<html>", "failed"),                                     # in place of what is known about the pull request
+])
+async def test_a_good_pull_request_survives_an_outage_of_github(bench, monkeypatch, answer, status):
     await settings.put("auto_merge", False)
     bench.play([GOOD, "Nothing.", "Nothing."])
     task = await bench.run()
-    good, real = LocalGitHub.pulls[1]["sha"], LocalGitHub.fetch_branch
+    good, real, look = LocalGitHub.pulls[1]["sha"], LocalGitHub._git, LocalGitHub.get_pr
 
-    async def outage(self, branch):
-        raise Unreachable("git fetch failed: The requested URL returned error: 502")
+    async def outage(self, *args, **options):
+        if args == ("fetch", "origin", BRANCH) and answer != "<html>":
+            raise RuntimeError(f"git fetch failed: fatal: {answer}")
+        return await real(self, *args, **options)
 
-    monkeypatch.setattr(LocalGitHub, "fetch_branch", outage)
+    async def strange(self, number):
+        return json.loads(answer) if answer == "<html>" else await look(self, number)
+
+    monkeypatch.setattr(LocalGitHub, "_git", outage)
+    monkeypatch.setattr(LocalGitHub, "get_pr", strange)
     await task_manager.ask_for_change(task.id, [(None, "Make it faster.")])
     task = await bench.go_on(task.id)
-    assert task.status == TaskStatus.WAITING_QUOTA and "error: 502" in task.result_summary and (await progress.load(task.id))["wish"] == "Make it faster."
-    monkeypatch.setattr(LocalGitHub, "fetch_branch", real)
+    assert task.status.value == status and (answer in task.result_summary or status == "failed")
+    assert (await progress.load(task.id))["wish"] == "Make it faster." and git("rev-parse", BRANCH, cwd=bench.bare) == good
+    monkeypatch.setattr(LocalGitHub, "_git", real)
+    monkeypatch.setattr(LocalGitHub, "get_pr", look)
+    if status == "failed":
+        await task_manager.retry_task(task.id)
     task = await bench.go_on(task.id)
     assert task.status == TaskStatus.PENDING and "still has the version from before" in task.result_summary
     assert git("rev-parse", BRANCH, cwd=bench.bare) == good
-    monkeypatch.setattr(LocalGitHub, "fetch_branch", outage)
+    if status == "failed":
+        return
+    monkeypatch.setattr(LocalGitHub, "_git", outage)
     monkeypatch.setattr(swarm, "MAX_OUTAGES", 0)          # it does not wait for ever
     await task_manager.retry_task(task.id)
     assert (await bench.go_on(task.id)).status == TaskStatus.FAILED

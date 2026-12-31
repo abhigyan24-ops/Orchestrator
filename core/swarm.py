@@ -182,14 +182,18 @@ class Run:
         if not state:
             return
         self.wish, self.tried, self.tools = state.get("wish", ""), state.get("tried", []), state.get("tools", [])
-        files, conflict = state.get("files"), ""
-        try:
-            if known := state.get("pull_request"):
-                self.ours.add(known)
-                await self._find_pull_request(state.get("again", False))
+        files, conflict, gone = state.get("files"), "", ""
+        if known := state.get("pull_request"):
+            # An error in here says nothing about the work. It stops the run, and everything stays saved for the next one.
+            self.ours.add(known)
+            gone = await self._find_pull_request(state.get("again", False))
+            if not gone:
                 self.on_github = await self.git.fetch_branch(self.branch) or ""
-                if not self.on_github:
-                    raise RuntimeError("The branch of the pull request is gone.")
+                gone = "" if self.on_github else "The branch of the pull request is gone."
+        try:
+            if gone:
+                raise RuntimeError(gone)
+            if known:
                 self.keep = state.get("keep", False)
                 if known != self.on_github:
                     files = None         # nothing is saved yet, or somebody pushed to the pull request since then. That counts more
@@ -206,11 +210,11 @@ class Run:
             except Conflict as e:
                 conflict = str(e)
             await self.look_at_changes()
-        except (Overtaken, Unreachable, GitHubError):
-            raise                        # that says nothing about the work, which stays saved
+        except Unreachable:
+            raise
         except Exception as e:           # whatever is wrong with old work, the task can always be done from the beginning
             await self.git.create_branch(self.branch)
-            self.before, self.after, self.usable, self.pr, self.keep = {}, {}, False, None, self.keep and bool(self.on_github)
+            self.before, self.after, self.usable, self.pr = {}, {}, False, None
             await self.step("problem", "The earlier work does not fit any more, so the team starts from the beginning", str(e))
             return
         if files is not None or not self.on_github:
@@ -233,19 +237,22 @@ class Run:
         elif self.judged and not (self.wish or self.feedback or self.slip):
             self.judged = False          # nothing is known to be wrong with it, so it is tested and reviewed as it is
 
-    async def _find_pull_request(self, again: bool) -> None:
-        """What became of the pull request since the last run. `again`: a person sent the task back, and knows about it."""
+    async def _find_pull_request(self, again: bool) -> str:
+        """What became of the pull request since the last run? Returns why the team cannot go on with it, or nothing.
+
+        `again`: a person sent the task back, and knows about it."""
         number = re.search(r"/pull/(\d+)$", self.task.pr_url or "")
         if not number:
-            return
+            return ""
         self.pr = (int(number.group(1)), self.task.pr_url)
         now = await self.git.get_pr(self.pr[0])
         if not again or (now["merged"] and not self.wish):
             self.check(now)
         elif now["state"] != "open":
             if not self.wish:
-                raise RuntimeError("Its pull request was closed.")
+                return "Its pull request was closed."
             self.pr = None               # the new version gets a new one
+        return ""
 
     def check(self, now: dict) -> None:
         """Did a person do something with the pull request that the team does not know about?"""

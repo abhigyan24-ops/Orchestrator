@@ -13,7 +13,8 @@ DEFAULT_USER_ID = "owner"
 GITHUB_REPO = re.compile(r"^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$")
 # Trouble on the way to GitHub that usually passes. A task has hours of quota in it by then, so it is worth another try.
 NETWORK = re.compile(r"could not resolve|couldn't connect|failed to connect|connection (?:was )?(?:reset|refused|closed|timed out|timeout)|timed out|"
-                     r"early eof|rpc failed|hung up|gnutls|returned error: 5\d\d|internal server error", re.I)
+                     r"early eof|unexpected (?:eof|disconnect)|rpc failed|hung up|gnutls|ssl_(?:error|connect|read|write)|schannel: failed|"
+                     r"returned error: (?:429|5\d\d)|internal server error", re.I)
 PAUSES = (3, 12)                 # seconds before the second and the third try
 MERGE_PAUSE = 2                  # seconds that GitHub gets to work out whether a new pull request can be merged
 MERGE_METHODS = ("squash", "merge", "rebase")      # a repository can switch each of them off
@@ -187,9 +188,16 @@ class GitAgent:
                 f"The GitHub token may not write to {self.owner}/{self.repo}. Edit the token on GitHub: select this repository, "
                 "and set Contents and Pull requests to 'Read and write', Actions and Issues to 'Read-only'. Then let the team try again.") from None
 
+    async def _fetch(self, branch_name: str) -> None:
+        """Get the newest state of a branch. When that fails, it says nothing about the work in the folder, so it is always Unreachable."""
+        try:
+            await self._git("fetch", "origin", branch_name)
+        except RuntimeError as e:
+            raise e if isinstance(e, Unreachable) else Unreachable(str(e)) from e
+
     async def create_branch(self, branch_name: str):
         """Create a branch from the latest default branch, dropping anything left in the working copy."""
-        await self._git("fetch", "origin", self.base_branch)
+        await self._fetch(self.base_branch)
         await self._git("checkout", "-f", "-B", branch_name, f"origin/{self.base_branch}")
         await self._git("clean", "-fdx")
 
@@ -199,8 +207,8 @@ class GitAgent:
     async def fetch_branch(self, branch_name: str) -> Optional[str]:
         """The newest commit of a branch on GitHub, or None when the branch is gone."""
         try:
-            await self._git("fetch", "origin", branch_name)
-        except RuntimeError as e:
+            await self._fetch(branch_name)
+        except Unreachable as e:
             if "couldn't find remote ref" in str(e):
                 return None
             raise
@@ -227,7 +235,7 @@ class GitAgent:
 
     async def is_behind(self) -> bool:
         """Has the default branch got commits that this branch does not contain?"""
-        await self._git("fetch", "origin", self.base_branch)
+        await self._fetch(self.base_branch)
         return await self._git("rev-list", "--count", f"HEAD..origin/{self.base_branch}") != "0"
 
     async def rebase_on_base(self) -> Optional[str]:
