@@ -192,7 +192,7 @@ The state lives in PostgreSQL, not in memory.
 
 - Free quotas run out in the middle of a task, and a free server restarts when it likes. What the models wrote until then is paid for. So a run saves its work after every step ([core/progress.py](../core/progress.py)): the changed files, who wrote them, what is wrong with them and who has tried. The next run goes on from there, also when the main branch has moved.
 - A finished change waits for a reviewer when all of them are out of quota. After five times a person decides.
-- When GitHub does not answer, the request is repeated. If that does not help, the task waits. It does not fail.
+- When GitHub does not answer, the request is repeated. If that does not help, the task waits. It does not fail, and it does not start over: only a clear "there is no such branch" counts as an answer about the work.
 - The GitHub token is checked for write access before any model is asked.
 - A worker claims a task with a random token and renews the claim while it works. If the server dies, the claim runs out and the task goes back to the queue. After three lost runs it is marked as failed.
 - Every later write checks that token. A worker that lost its task, for example because you cancelled it, cannot merge any more.
