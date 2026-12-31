@@ -106,6 +106,24 @@ def test_file_names_from_other_places(repo):
     assert names("<think>```python wrong.py\nx\n```</think>```python right.py\nx\n```") == ["right.py"]
 
 
+APP_BLOCK = "\n```python app.py\nx = 1\n```"
+
+
+@pytest.mark.parametrize("reply,wanted", [
+    ("```py\nshop/cart.py\nclass Cart: pass\n```\n\n```py\ntests/test_cart.py\n\nfrom shop.cart import Cart\n```",
+     {"shop/cart.py": "class Cart: pass\n", "tests/test_cart.py": "from shop.cart import Cart\n"}),
+    ("```javascript\nlib/time.js\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n```", {"lib/time.js": [("a\n", "b\n")]}),
+    # It only looks like a name: a list of files, a tree of files, a command, a remark, another language
+    ("```py\nshop/cart.py\ntests/test_cart.py\n```" + APP_BLOCK, {"app.py": "x = 1\n"}),
+    ("```text\nrequirements.txt\n├── app.py\n```" + APP_BLOCK, {"app.py": "x = 1\n"}),
+    ("```\nshop/cart.py\nis new\n```" + APP_BLOCK, {"app.py": "x = 1\n"}),
+    ("```sh\nscripts/run.sh\nls\n```" + APP_BLOCK, {"app.py": "x = 1\n"}),
+    ("```python\nlib/time.js\nlet x\n```" + APP_BLOCK, {"app.py": "x = 1\n"}),
+])
+def test_a_name_on_the_first_line_of_a_block(reply, wanted):
+    assert {c.path: c.content if c.content is not None else c.pairs for c in parse_changes(reply)} == wanted
+
+
 README = """# Shop
 
 Install it:

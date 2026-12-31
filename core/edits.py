@@ -125,6 +125,20 @@ def _looks_open(lines: list[str], at: int) -> int:
     return (2 if before.rstrip().endswith(":") else 1 if not lines[at - 1].strip() else -1) + (1 if "".join(lines[at + 1:at + 2]).strip() else -1)
 
 
+def _bare_name(lines: list[str], start: Fence) -> str:
+    """The first line of a block when it is nothing but a name, and one that suits the language, like `shop/cart.py` above Python code.
+
+    Everything less clear stays without a name. A list of files looks similar, and must never become the content of the first one.
+    """
+    first = "".join(lines[start.line + 1:start.line + 2]).strip()
+    following = next((line for line in lines[start.line + 2:] if line.strip()), "")
+    language = start.info.lower().partition(" ")[0]
+    letters = iter(language)
+    suits = language not in (*SHELL, "show", "plaintext") and all(letter in letters for letter in first.lower().rpartition(".")[2])      # p-y-thon, j-ava-s-cript
+    code_follows = following and not FENCE.match(following) and _path_in(following) != following.strip()
+    return first if suits and code_follows and _path_in(first) == first else ""
+
+
 def _end_of_block(lines: list[str], start: Fence, later: list[Fence], document: bool) -> Optional[int]:
     """The line behind the last one of a block, or None when it is never closed.
 
@@ -167,16 +181,18 @@ def _blocks(reply: str) -> Iterator[tuple[str, str, str, bool]]:
         start = fences.pop(0)
         if start.inner:
             continue
-        path = _name_of_block(lines, start)
+        path, begin = _name_of_block(lines, start), start.line + 1
+        if not path and (path := _bare_name(lines, start)):
+            begin = next(n for n in range(begin + 1, len(lines)) if lines[n].strip())
         document = bool(DOCUMENT.search(path)) or start.info.lower() in ("markdown", "md")
         end = _end_of_block(lines, start, fences, document)
         if end is None:
             if path:
-                rest = "\n".join(lines[start.line + 1:]).rstrip("\n") + "\n"
+                rest = "\n".join(lines[begin:]).rstrip("\n") + "\n"
                 yield start.info, path, rest + ("```\n" if document and len(fences) % 2 else ""), False
                 return
             continue
-        yield start.info, path, "".join(f"{line}\n" for line in lines[start.line + 1:end]), True
+        yield start.info, path, "".join(f"{line}\n" for line in lines[begin:end]), True
         while fences and (fences[0].line < end or fences[0].line == end and not fences[0].info):
             fences.pop(0)
 
