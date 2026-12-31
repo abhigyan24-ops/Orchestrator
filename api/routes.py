@@ -406,7 +406,7 @@ async def get_team():
     await model_router.ready()
     roles = []
     for key, role in team.ROLES.items():
-        best = model_router.candidates(role=key, light=role.light, tiny=role.light)[:3]
+        best = model_router.candidates(role=key, light=role.light, tiny=role.light, answer=pm_llm.answer_room(key))[:3]
         roles.append({"key": key, "title": role.title, "job": role.job, "small_models": role.light, "next": [m.id for m in best]})
     return {"roles": roles}
 

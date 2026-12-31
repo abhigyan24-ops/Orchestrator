@@ -144,6 +144,8 @@ The preferences differ per role on purpose, so the quotas of all providers are u
 
 **Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A provider that lets a request hang is asked last for 15 minutes. A refused key puts the whole provider to rest.
 
+**Short answers.** Some free plans also limit the answer, such as Groq with 1,000 answer tokens a minute for its Qwen model. Nobody says so before the first refusal. The call is then repeated at once with less room when that is enough, as it is for a review or an analysis. Code goes to another model. The router remembers the limit until the next start.
+
 **Wait.** Many free plans have limits per minute. When every model rests for less than 90 seconds, the call simply waits, because starting the task again would cost more. Otherwise the task goes back to the queue, and returns when there is a model with quota for a request of that size.
 
 **Ask a second one.** Free models are sometimes so busy that they say nothing for a long time. If there is no answer after 20 seconds, a model of another provider gets the same call, and the first good answer wins. There are never more than two at once. Both count towards the quota. The slower call runs to its end in the background, so its tokens or its time-out are recorded, and the router learns which provider hangs. The price is that a slow but healthy model sometimes costs two requests instead of one.

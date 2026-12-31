@@ -14,13 +14,14 @@ class Role:
     likes: tuple[str, ...]        # model families, see router.family()
     light: bool = False           # done by small models, to save the strong ones
     judges: bool = False          # a merge depends on its approval, so the smallest models never do it while the team has better ones
+    brief: bool = False           # answers with a few sentences. A model that may not write more than that in one go can do it
     advice: str = ""              # added to a developer's instructions
 
 
 ROLES: dict[str, Role] = {
     "head": Role("Project head", "Splits a feature into tasks, sets their order and difficulty, and gives each to a specialist",
                  ("gemini", "kimi", "glm")),
-    "scout": Role("Scout", "Finds the files that matter for a task", ("gpt", "gemma", "mistral"), light=True),
+    "scout": Role("Scout", "Finds the files that matter for a task", ("gpt", "gemma", "mistral"), light=True, brief=True),
 
     "frontend": Role("Frontend developer", "Pages, components and styles", ("gemini", "glm", "kimi"), advice=(
         "You are the frontend developer. Use semantic HTML, keep it usable by keyboard and on a 360px wide screen, "
@@ -41,13 +42,13 @@ ROLES: dict[str, Role] = {
     "tester": Role("Test engineer", "Writes the tests when a developer delivered none", ("gpt", "mistral", "qwen"), advice=(
         "You are the test engineer. A colleague changed the code but wrote no tests. Write tests only and do not touch other files. "
         "Test the behaviour the task asks for, including one edge case and one failure case.")),
-    "reviewer": Role("Code reviewer", "Compares the change with the task before it is merged", ("nemotron", "gpt", "gemini"), judges=True),
-    "security": Role("Security reviewer", "Takes a second look at logins, keys, payments and queries", ("kimi", "deepseek", "gemini"), judges=True),
-    "analyst": Role("Bug analyst", "Finds the cause when tests fail", ("deepseek", "nemotron", "step")),
+    "reviewer": Role("Code reviewer", "Compares the change with the task before it is merged", ("nemotron", "gpt", "gemini"), judges=True, brief=True),
+    "security": Role("Security reviewer", "Takes a second look at logins, keys, payments and queries", ("kimi", "deepseek", "gemini"), judges=True, brief=True),
+    "analyst": Role("Bug analyst", "Finds the cause when tests fail", ("deepseek", "nemotron", "step"), brief=True),
     "fixer": Role("Bug fixer", "Repairs the change, following the analysis", ("kimi", "glm", "qwen"), advice=(
         "You are the bug fixer. A colleague's change has a problem, and an analyst looked into it. Fix the cause with the "
         "smallest change that does it. If the analysis is wrong, trust the code and the test output.")),
-    "watchdog": Role("Watchdog", "Looks for a common cause when several tasks fail", ("gemma", "gpt"), light=True),
+    "watchdog": Role("Watchdog", "Looks for a common cause when several tasks fail", ("gemma", "gpt"), light=True, brief=True),
 }
 
 # The project head uses these categories. Older tasks and other tools use the names on the right.

@@ -22,6 +22,7 @@ litellm.suppress_debug_info = True
 
 LLM_TIMEOUT_SECONDS = 90      # overloaded models hang, and another provider is usually free
 ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
+BRIEF_TOKENS = 1000           # enough for a verdict, an analysis or a list of files
 MAX_MODELS_PER_CALL = 8
 BACKUP_AFTER_SECONDS = 20     # then a second provider is asked as well, and the first good answer counts
 SHORT_WAIT_SECONDS = 90       # free plans have limits per minute. Waiting for those costs less than starting the task again
@@ -40,9 +41,9 @@ current_task: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("cu
 class NoModelAvailable(RuntimeError):
     """No model could answer. `temporary` is True when waiting is likely to help. The rest says what kind of request it was."""
 
-    def __init__(self, message: str, temporary: bool, tokens: int = 0, avoid_family: str = "", tiny: bool = True):
+    def __init__(self, message: str, temporary: bool, *request):
         super().__init__(message)
-        self.temporary, self.request = temporary, (tokens, avoid_family, tiny)       # what router.free_in() wants to know
+        self.temporary, self.request = temporary, request or (0,)       # what router.free_in() wants to know
 
 
 @dataclass
@@ -51,6 +52,11 @@ class Reply:
     model: Model
     call_id: Optional[int] = None
     finished: bool = False       # the model ended by itself. False when the answer was cut off, or when nobody knows
+
+
+def answer_room(role: str) -> int:
+    """Tokens that an answer of this role needs."""
+    return BRIEF_TOKENS if role in ROLES and ROLES[role].brief else ANSWER_TOKENS
 
 
 def estimate_tokens(messages: list[dict]) -> int:
@@ -63,6 +69,12 @@ def parse_json_reply(text: str) -> dict:
     if not match:
         raise ValueError("The reply contains no JSON object.")
     return json.loads(match.group(0), strict=False)
+
+
+def said(message: str) -> str:
+    """The provider's own sentence, without the frame that LiteLLM puts around it and without the number of the account."""
+    sentence = re.search(r'"message":\s*"((?:[^"\\]|\\.)*)"', message)
+    return re.sub(r" in organization `[^`]*`( service tier `[^`]*`)?", "", sentence[1] if sentence else message)[:300]
 
 
 def retry_after(error: Exception) -> Optional[float]:
@@ -94,7 +106,7 @@ def _complete(model: Model, messages: list[dict], require_json: bool, tokens: in
         options["model"] = f"{model.provider}/{model.name}"
     if provider.request_limit:
         # Groq counts the reserved answer against the limit per minute.
-        options["max_tokens"] = max(1000, router.limit(model) - tokens - 300)
+        options["max_tokens"] = min(max(1000, router.limit(model) - tokens - 300), router.answer_limit(model))
     if require_json:
         try:
             return litellm.completion(**options, response_format={"type": "json_object"})
@@ -130,7 +142,11 @@ class _Failed(Exception):
         self.temporary = temporary
 
 
-async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int) -> Reply:
+# "Request too large ... on output tokens per minute (OTPM): Limit 1000, Requested 3098."
+SHORTER = re.compile(r"request too large.*output tokens per minute.*?limit:? (\d+)", re.I | re.S)
+
+
+async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int, answer: int) -> Reply:
     """One call to one model. The router and the log learn how it went, even when nobody waits for the answer any more."""
     started = time.monotonic()
     try:
@@ -139,12 +155,18 @@ async def _ask(model: Model, messages: list[dict], role: str, require_json: bool
         if not (text or "").strip():
             raise ValueError("The model returned an empty answer.")
     except Exception as e:
-        status = 413 if isinstance(e, litellm.ContextWindowExceededError) else int(getattr(e, "status_code", 0) or 0)
         message = str(e)
+        # Groq reports a request that can never fit as if there were too many of them. Waiting does not make it smaller.
+        too_large = isinstance(e, litellm.ContextWindowExceededError) or "request too large" in message.lower()
+        status = 413 if too_large else int(getattr(e, "status_code", 0) or 0)
         router.failed(model, status, message, retry_after(e))
         await _log(role, model, started, error=message)
+        if (shorter := SHORTER.search(message)) and router.shorten(model, int(shorter[1])) and router.answer_limit(model) >= answer:
+            print(f"LLM: {model.id} may write only {shorter[1]} tokens at a time. Asking again for a shorter answer.")
+            router.started(model)
+            return await _ask(model, messages, role, require_json, tokens, answer)
         print(f"LLM: {model.id} failed ({status or type(e).__name__}).")
-        raise _Failed(f"{model.id}: {message[:200]}", status in (0, 429) or status >= 500)
+        raise _Failed(f"{model.id}: {said(message)}", status in (0, 429) or status >= 500)
     router.succeeded(model)
     # LiteLLM says "stop" for every answer of Ollama, also for one that was cut off.
     finished = getattr(response.choices[0], "finish_reason", "") == "stop" and model.provider != "ollama"
@@ -179,7 +201,7 @@ async def call_llm(
                 await asyncio.sleep(pause + 1)
                 continue
             judges = role in ROLES and ROLES[role].judges
-            if tiny or judges or not any(map(router.is_tiny, router.candidates(e.request[0], avoid_family=avoid_family))):
+            if tiny or judges or not any(map(router.is_tiny, router.candidates(e.request[0], avoid_family=avoid_family, answer=answer_room(role)))):
                 raise
             tiny = True
 
@@ -193,8 +215,9 @@ async def _ask_around(
     Never more than two at a time, and both count towards the quota.
     """
     tokens = estimate_tokens(messages)
-    needed = tokens + (1000 if light else ANSWER_TOKENS)
-    candidates = router.candidates(needed, light, avoid_family, last, role, tiny)
+    needed = tokens + (BRIEF_TOKENS if light else ANSWER_TOKENS)
+    answer = answer_room(role)
+    candidates = router.candidates(needed, light, avoid_family, last, role, tiny, answer)
     errors, temporary = [], router.next_free_in() is not None
     waiting, troubles, asked = list(candidates), Counter(), 0
     running: dict[asyncio.Task, Model] = {}
@@ -206,7 +229,7 @@ async def _ask_around(
         asked += 1
         waiting.remove(model)
         router.started(model)
-        call = asyncio.create_task(_ask(model, messages, role, require_json, tokens))
+        call = asyncio.create_task(_ask(model, messages, role, require_json, tokens, answer))
         running[call], seats[call], since[call] = model, object(), time.monotonic()
         at_work[seats[call]] = {"role": role, "model": model.id, "task_id": current_task.get()}
         events.changed()
@@ -252,13 +275,13 @@ async def _ask_around(
             call.add_done_callback(_forget)
     if not candidates:
         errors.append(
-            "no other model family is available" if avoid_family and router.candidates(needed, light, tiny=tiny)
+            "no other model family is available" if avoid_family and router.candidates(needed, light, tiny=tiny, answer=answer)
             else f"every model{'' if tiny else ' that is strong enough'} is resting after a limit" if temporary
             else f"no configured model can take about {needed} tokens"
         )
     # Waiting helps only when there is a model that could take this request later.
-    temporary = temporary and router.free_in(needed, avoid_family, tiny) is not None
-    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary, needed, avoid_family, tiny)
+    request = (needed, avoid_family, tiny, answer)
+    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary and router.free_in(*request) is not None, *request)
 
 
 HEAD_PROMPT = """You are the project head of a small software team. Split a feature request into tasks for your team.

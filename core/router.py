@@ -112,8 +112,9 @@ class Router:
         self._resting: dict[str, tuple[float, str]] = {}   # model or provider id -> (until, reason)
         self._strikes: dict[str, int] = {}
         self._slow_until: dict[str, float] = {}            # provider -> until when its models are asked last
+        self._answer_limit: dict[str, int] = {}            # model id -> most tokens in one answer, see shorten()
         self._record: dict[str, tuple[int, int]] = {}      # model id -> (passed, tried)
-        self.waiting: dict[int, tuple[int, str, bool]] = {}    # task that waits for quota -> what no model could take, see free_in()
+        self.waiting: dict[int, tuple] = {}                # task that waits for quota -> what no model could take, see free_in()
         self._calls: dict[str, deque] = defaultdict(deque) # model or provider id -> times of the calls of the last 24 hours
 
     # ---- Discover ----
@@ -277,20 +278,31 @@ class Router:
     def is_resting(self, model: Model) -> bool:
         return self.rests_for(model) > 0
 
-    def _able(self, tokens: int, avoid_family: str, tiny: bool) -> list[Model]:
+    def answer_limit(self, model: Model) -> int:
+        """Most tokens that one answer of this model may have."""
+        return min(self.limit(model), self._answer_limit.get(model.id, self.limit(model)))
+
+    def shorten(self, model: Model, tokens: int) -> bool:
+        """The provider allows shorter answers than we thought. It says so only when it refuses one. False when that was known."""
+        known, self._answer_limit[model.id] = self.answer_limit(model), tokens
+        return tokens < known
+
+    def _able(self, tokens: int, avoid_family: str, tiny: bool, answer: int = 0) -> list[Model]:
         """Models that could take such a request, resting or not. Without `tiny`, the smallest only count when the team has no others."""
-        models = [m for p in self.providers.values() for m in p.models if self.limit(m) >= tokens and m.family != avoid_family]
+        models = [m for p in self.providers.values() for m in p.models
+                  if self.limit(m) >= tokens and self.answer_limit(m) >= answer and m.family != avoid_family]
         return models if tiny else [m for m in models if not self.is_tiny(m)] or models
 
     def candidates(self, tokens: int = 0, light: bool = False, avoid_family: str = "",
-                   last: tuple[str, ...] = (), role: str = "", tiny: bool = True) -> list[Model]:
+                   last: tuple[str, ...] = (), role: str = "", tiny: bool = True, answer: int = 0) -> list[Model]:
         """Models that can take a request of this size, best first.
 
+        tokens: prompt and answer together. answer: the part of it that the answer needs.
         light: small jobs go to small models, so the strong ones keep their quota for writing code.
         avoid_family: the reviewer must not share the writer's blind spots.
         last: models that already failed at this task come after all others.
         """
-        models = [m for m in self._able(tokens, avoid_family, tiny) if not self.is_resting(m)]
+        models = [m for m in self._able(tokens, avoid_family, tiny, answer) if not self.is_resting(m)]
         likes = ROLES[role].likes if role in ROLES else ()
 
         def order(m: Model):
@@ -338,9 +350,9 @@ class Router:
         waits = [until - now for until, _ in self._resting.values() if until > now]
         return min(waits) if waits else None
 
-    def free_in(self, tokens: int = 0, avoid_family: str = "", tiny: bool = True) -> Optional[float]:
+    def free_in(self, tokens: int = 0, avoid_family: str = "", tiny: bool = True, answer: int = 0) -> Optional[float]:
         """Seconds until a model can take such a request, 0 for right now. None when there is no model for it at all."""
-        return min(map(self.rests_for, self._able(tokens, avoid_family, tiny)), default=None)
+        return min(map(self.rests_for, self._able(tokens, avoid_family, tiny, answer)), default=None)
 
     def can_go_on(self, task_id: int) -> bool:
         """Is there quota now for what this task waited for? After a restart nobody knows, so it is tried."""

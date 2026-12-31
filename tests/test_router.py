@@ -137,6 +137,52 @@ async def test_a_limit_per_minute_is_waited_for_and_a_long_one_is_not(monkeypatc
     assert e.value.temporary and e.value.request[0] >= pm_llm.ANSWER_TOKENS
 
 
+TOO_LARGE = "Request too large for model `x` in organization `y` service tier `on_demand` on "
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_may_only_write_little_gets_the_short_jobs(db_conn, monkeypatch):
+    """Groq's free plan allows one model 1,000 answer tokens a minute. The team kept asking for more, and finished work waited for its review forever."""
+    talker, writer = Model("groq", "qwen/qwen3.8-27b", 100_000), Model("groq", "openai/gpt-oss-120b", 100_000)
+    asked, messages = [], [{"role": "user", "content": "hi"}]
+
+    def completion(model, max_tokens, **options):
+        asked.append((model.split("/")[-1], max_tokens))
+        if "qwen" in model and max_tokens > 1000:
+            raise Error(429, TOO_LARGE + "output tokens per minute (OTPM): Limit 1000, Requested 3098. Reduce max_tokens and try again.")
+        return answer("fine")
+
+    async def who(role, avoid_family=""):
+        asked.clear()
+        return (await pm_llm.call_llm(messages, role, avoid_family=avoid_family)).model
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    r = make(talker, writer, monkeypatch=monkeypatch, groq=8000)
+    assert await who("reviewer", "gpt") == talker and asked == [("qwen3.8-27b", 7700), ("qwen3.8-27b", 1000)]      # at once, without a pause
+    assert r.used_today(talker)[0] == 2                                                                            # both count towards the quota
+    assert await who("reviewer", "gpt") == talker and asked == [("qwen3.8-27b", 1000)]
+    assert await who("backend") == writer and asked == [("gpt-oss-120b", 7700)]                                    # code needs more room
+    # When a developer finds out, the model stays free for the review.
+    r = make(talker, writer, monkeypatch=monkeypatch, groq=8000)
+    assert await who("backend") == writer and [name for name, _ in asked] == ["qwen3.8-27b", "gpt-oss-120b"]
+    assert not r.is_resting(talker) and await who("reviewer", "gpt") == talker and asked == [("qwen3.8-27b", 1000)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_can_never_fit_is_not_waited_for(monkeypatch):
+    asked = []
+
+    def completion(**options):
+        asked.append(options)
+        raise Error(429, TOO_LARGE + "tokens per minute (TPM): Limit 8000, Requested 9000, please reduce your message size and try again.")
+
+    r = make(STRONG, monkeypatch=monkeypatch)
+    monkeypatch.setattr(litellm, "completion", completion)
+    with pytest.raises(pm_llm.NoModelAvailable, match="too large") as e:
+        await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
+    assert not e.value.temporary and len(asked) == 1 and not r.is_resting(STRONG)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason,finished", [("stop", True), ("length", False), (None, False)])
 async def test_an_answer_says_whether_it_was_cut_off(monkeypatch, reason, finished):
@@ -195,6 +241,12 @@ def test_when_a_model_is_free_for_a_request():
     assert [r.can_go_on(n) for n in (1, 2, 3)] == [False, True, True] and list(r.waiting) == [1]
     r.rest(STRONG.provider, 300, "key")          # whichever is longer counts
     assert 290 < r.free_in(avoid_family=OTHER.family) <= 300
+
+
+def test_the_reason_of_a_refusal_is_not_cut_off():
+    text = 'litellm.RateLimitError: RateLimitError: GroqException - {"error":{"message":"%soutput tokens per minute (OTPM): Limit 1000, Requested 3098.","type":"tokens"}}\n'
+    assert pm_llm.said(text % TOO_LARGE) == "Request too large for model `x` on output tokens per minute (OTPM): Limit 1000, Requested 3098."
+    assert pm_llm.said("Connection refused") == "Connection refused" and len(pm_llm.said("x" * 900)) == 300
 
 
 def test_wait_times_are_read_from_messages():
