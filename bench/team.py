@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+LONGEST_PAUSE = 10 * 60      # seconds. A longer one is a limit per day, and then the measurement stops
 DIFFICULTY = {"easy": 2, "medium": 3, "hard": 4}       # what a person would choose in the form
 
 
@@ -27,6 +28,18 @@ def files_between(repo: Path, old: str, new: str) -> dict:
     there = set(git("ls-tree", "-r", "-z", "--name-only", new).split("\0"))
     return {name: git("show", f"{new}:{name}") if name in there else None
             for name in git("diff", "-z", "--name-only", "--no-renames", old, new).split("\0") if name}
+
+
+async def rested(task) -> bool:
+    """The control room puts a task that waits for a model back in the queue when one is free again. Nobody else does that here."""
+    from core.router import router
+    from core.task_manager import retry_waiting_tasks
+
+    pause = router.free_in(*router.waiting.get(task.id, (0,)))
+    if pause is None or pause > LONGEST_PAUSE:
+        return False
+    await asyncio.sleep(pause + 1 if pause else 0)
+    return bool(await retry_waiting_tasks(task.project_id))
 
 
 async def work_on(task, folder: Path) -> dict:
@@ -44,9 +57,11 @@ async def work_on(task, folder: Path) -> dict:
 
     started = time.monotonic()
     added = await task_manager.add_task(task.name, task.title, "backend", task.text, complexity_score=DIFFICULTY[task.level], repo_url=URL)
-    claimed = await task_manager.claim_for_swarm()
-    await swarm.execute_task_with_swarm(*claimed)
-    seconds, done = time.monotonic() - started, await task_manager.get_task(added.id)
+    while True:
+        await swarm.execute_task_with_swarm(*await task_manager.claim_for_swarm())
+        seconds, done = time.monotonic() - started, await task_manager.get_task(added.id)
+        if done.status != TaskStatus.WAITING_QUOTA or not await rested(done):
+            break
     story = [(e["message"], e["detail"] or "") for e in await events.history(added.id)]
     async with get_connection() as c:
         calls = [dict(r) for r in await c.fetch("SELECT role, provider, model, ok, prompt_tokens + completion_tokens AS tokens FROM llm_calls WHERE task_id = $1 ORDER BY id", added.id)]

@@ -50,7 +50,7 @@ Is a team of free models better than one free model? `team` gives each task to t
 - **The results also say whether it merged the change itself.** A task that was merged but not solved is the most interesting line: tests and review let a mistake through.
 - The difficulty is set as a person would do it in the form: 2 for easy, 3 for medium, 4 for hard.
 - The keys are handed over through the input of the container. Its tests run code that models wrote, and that code could read variables.
-- The time includes waiting for the limits per minute, because the real team waits as well.
+- The time includes waiting for the limits per minute, because the real team waits as well. When no model is free, the task continues with its saved work after the pause, up to 10 minutes at a time. A longer pause is a daily limit, and then the measurement stops.
 
 One task takes several requests, so the 16 tasks can need more than one day of free quota. The same command goes on where it stopped.
 

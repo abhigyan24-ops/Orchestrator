@@ -1,4 +1,5 @@
 """The team as a participant of the scoreboard: a real run with played models, and what the program outside the container makes of it."""
+import asyncio
 import io
 import json
 import subprocess
@@ -29,6 +30,7 @@ def play(db_pool, monkeypatch, tmp_path):
     monkeypatch.setattr(router, "_loaded_at", float("inf"))
     monkeypatch.setattr(router, "providers", {"test": None})
     monkeypatch.setattr(router, "prompt_budget", lambda: 20_000)
+    monkeypatch.setattr(router, "free_in", lambda *request: 5 * 3600)
 
     async def alert(*args):
         pass
@@ -72,6 +74,23 @@ async def test_the_team_delivers_what_it_merged(play):
 async def test_without_a_model_nothing_is_measured(play):
     answer, _ = await play({})
     assert answer["problem"] == "quota" and "files" not in answer
+
+
+@pytest.mark.asyncio
+async def test_after_a_short_pause_the_team_goes_on_with_its_saved_work(play, monkeypatch):
+    answers, pauses, real = {"backend": ANSWER}, [90, 0], asyncio.sleep
+
+    async def sleep(seconds, *more):
+        if seconds == 91:
+            answers["reviewer"] = '{"status": "APPROVED", "feedback": "fine"}'
+            seconds = 0
+        await real(seconds, *more)
+
+    monkeypatch.setattr(router, "free_in", lambda *request: pauses.pop(0))
+    monkeypatch.setattr(team.asyncio, "sleep", sleep)
+    answer, _ = await play(answers)
+    assert answer["merged"] and pauses == []
+    assert [c["role"] for c in answer["calls"]] == ["backend", "reviewer"], "nobody writes the same change twice"
 
 
 @pytest.mark.asyncio
