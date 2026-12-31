@@ -27,7 +27,7 @@
   "05-ranking": {
    "solved": false,
    "seconds": 1.2,
-   "why": "Unusable answer: No code block names its file. Start every block with ```language path/to/file."
+   "why": "Unusable answer: The answer has no code block. There are no tools here, so only the code blocks in an answer change files."
   },
   "06-report": {
    "solved": true,

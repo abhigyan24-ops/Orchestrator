@@ -10,9 +10,9 @@
    "why": "Failed: test_cut_between_words"
   },
   "02-cart": {
-   "solved": false,
+   "solved": true,
    "seconds": 1.7,
-   "why": "Unusable answer: shop/cart.py: SEARCH is empty. Copy the lines you want to change."
+   "why": ""
   },
   "03-duration": {
    "solved": true,
@@ -77,7 +77,7 @@
   "15-undo": {
    "solved": false,
    "seconds": 4.3,
-   "why": "The tests could not run with this answer."
+   "why": "Failed: test_none_is_a_value, test_changes, test_shell_words"
   },
   "16-pipeline": {
    "solved": false,
