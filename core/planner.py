@@ -137,8 +137,8 @@ def _waits(tasks: dict[str, dict], key: str, other: str) -> bool:
     return False
 
 
-def _arrange(tasks: list[dict], new: set[str]) -> list[dict]:
-    """Two rules that the project head knows but does not always follow. They apply to the tasks it just added.
+def _arrange(tasks: list[dict], new: set[str], moved: set[str]) -> list[dict]:
+    """Two rules that the project head knows but does not always follow. They apply to the tasks it just added or moved.
 
     Developers write the tests for their own change, so separate test tasks in a plan with code only cost quota.
     Documentation waits for the code, or it would describe something that may never be finished.
@@ -148,12 +148,12 @@ def _arrange(tasks: list[dict], new: set[str]) -> list[dict]:
         tasks = [t for t in tasks if t["category"] != "testing" or t["key"] not in new]
     late = {t["key"] for t in tasks if not is_code(t)}
     for t in tasks:
-        if is_code(t) and t["key"] in new:
+        if is_code(t) and t["key"] in new | moved:
             t["depends_on"] = [k for k in t["depends_on"] if k not in late]
     by_key = {t["key"]: t for t in tasks}
     for key in late:
         for t in tasks:
-            if is_code(t) and (key in new or t["key"] in new) and t["key"] not in by_key[key]["depends_on"] and not _waits(by_key, t["key"], key):
+            if is_code(t) and (key in new | moved or t["key"] in new) and t["key"] not in by_key[key]["depends_on"] and not _waits(by_key, t["key"], key):
                 by_key[key]["depends_on"].append(t["key"])
     return tasks
 
@@ -165,7 +165,7 @@ def revise(draft: list[dict], answer: dict) -> list[dict]:
     find = lambda name: keys.get(name) or keys.get(name.strip().lower())
     gone = {find(name) for name in _strings(answer.get("remove"))}
     tasks = {k: t | {"depends_on": list(t["depends_on"])} for k, t in before.items() if k not in gone}
-    new, sent = set(), []
+    new, moved, sent = set(), set(), []
     for raw in answer.get("tasks") if isinstance(answer.get("tasks"), list) else []:
         if not isinstance(raw, dict):
             continue
@@ -188,11 +188,13 @@ def revise(draft: list[dict], answer: dict) -> list[dict]:
     for key, raw in sent:
         if "depends_on" in raw:
             tasks[key]["depends_on"] = [k for k in map(find, _strings(raw["depends_on"])) if k and k != key]
+            if key in before and set(tasks[key]["depends_on"]) != set(before[key]["depends_on"]):
+                moved.add(key)
     result = list(tasks.values())
     if order := [k for k in map(find, _strings(answer.get("order"))) if k]:
         result.sort(key=lambda t: order.index(t["key"]) if t["key"] in order else len(order))
     everything = before | {t["key"]: dict(t) for t in result}
-    return _settle(_arrange(result, new), everything)
+    return _settle(_arrange(result, new, moved), everything)
 
 
 def edit(draft: list[dict], tasks: list[dict]) -> list[dict]:

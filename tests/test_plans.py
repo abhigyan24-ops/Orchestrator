@@ -151,6 +151,18 @@ async def test_the_head_changes_only_what_it_names(head):
     assert [t["title"] for t in plan["tasks"]] == ["Count the total", "README"] and "Removed: “Show the total”" in plan["messages"][-1]["text"]
 
 
+def test_documentation_still_waits_for_the_code_when_the_head_moves_it():
+    draft = planner.revise([], {"tasks": [{"title": "A"}, {"title": "B"}, {"title": "Guide", "category": "docs"}]})
+    waits = lambda tasks: {t["title"]: sorted(t["depends_on"]) for t in tasks}
+    assert waits(draft) == {"A": [], "B": [], "Guide": ["t1", "t2"]}
+    answer = {"tasks": [{"key": "t3", "brief": "Shorter.", "depends_on": ["t1"]}]}
+    assert waits(planner.revise(draft, answer)) == waits(draft)
+    assert waits(planner.revise(draft, {"tasks": [{"key": "t1", "depends_on": ["t3"]}]})) == waits(draft)
+    # What a person decided stands, also when the head repeats it.
+    free = planner.edit(draft, [*draft[:2], draft[2] | {"depends_on": ["t1"]}])
+    assert waits(planner.revise(free, answer)) == {"A": [], "B": [], "Guide": ["t1"]}
+
+
 def test_a_changed_order_is_kept_as_far_as_the_dependencies_allow():
     draft = planner.revise([], {"tasks": [{"title": "A"}, {"title": "B", "depends_on": "A"}, {"title": "C"}]})
     assert [t["title"] for t in draft] == ["A", "B", "C"]
