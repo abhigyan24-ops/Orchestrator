@@ -3,6 +3,8 @@ import pytest
 from core.edits import EditError, apply_changes, make_diff, parse_changes, parse_looks
 from core.repo_map import RepoMap, excerpt, outline, share
 
+NO_DATABASE = True
+
 APP = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"
 
 
@@ -340,3 +342,20 @@ def test_room_is_shared_between_files():
 ])
 def test_requests_to_see_more(reply, wanted):
     assert parse_looks(reply) == wanted
+
+
+def test_commands_are_not_files(repo):
+    """An answer that was thrown away because of the commands in front of its code."""
+    reply = ("First a look around.\n\n```bash find . -not -path '*/node_modules/*' -type f\n```\n\n```bash cat package.json\n```\n\n```bash\nnpm test\n```\n\n"
+             "```python app.py\nx = 1\n```\n\n```sh scripts/run.sh\nnode app.js\n```")
+    assert [(c.path, c.content) for c in parse_changes(reply)] == [("app.py", "x = 1\n"), ("scripts/run.sh", "node app.js\n")]
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("```python kv/shell.py\nkv/shell.py\nfrom kv import x\n```", "from kv import x\n"),
+    ("```python ./kv/shell.py\n\nkv/shell.py\n\nfrom kv import x\n```", "\nfrom kv import x\n"),
+    ("```text files.txt\nfiles.txt\nother.txt\n```", "files.txt\nother.txt\n"),            # a list may name itself
+    ("```python kv/shell.py\n# kv/shell.py\nfrom kv import x\n```", "# kv/shell.py\nfrom kv import x\n"),
+])
+def test_the_name_of_the_file_is_not_its_first_line(reply, expected):
+    assert parse_changes(reply)[0].content == expected

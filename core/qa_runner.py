@@ -120,80 +120,28 @@ if __name__ == '__main__':
             f.write(code)
         return "tests/test_smoke.py"
 
-    # Default to Node/JS smoke test for web/frontend tasks
+    # Every file of the change is looked at where it is. Node checks its own files, so the kind of module does not matter.
     test_path = os.path.join(tests_dir, "smoke.test.cjs")
-    code = '''const fs = require('fs');
+    files = sorted(path for path, text in generated_files.items() if text is not None)
+    code = "const FILES = " + json.dumps(files) + ";\n" + r'''const fs = require('fs');
 const path = require('path');
-const assert = require('assert');
+const test = require('node:test');
+const assert = require('node:assert');
+const { spawnSync } = require('child_process');
 
-function runSmokeTests() {
-    console.log("Running Frontend & Web Smoke Test Suite...");
-    let checks = 0;
-
-    // 1. Verify index.html exists and is well-formed
-    const htmlPath = path.join(__dirname, '..', 'index.html');
-    if (fs.existsSync(htmlPath)) {
-        const html = fs.readFileSync(htmlPath, 'utf8');
-        assert.ok(html.length > 50, "index.html is unexpectedly small or empty");
-        assert.ok(html.includes('<html') || html.includes('<!DOCTYPE'), "index.html missing HTML root doctype/tag");
-        checks++;
-        console.log("✓ index.html structure verified");
-    }
-
-    // 2. Verify all JS files compile without syntax errors
-    const srcDir = path.join(__dirname, '..', 'src');
-    const rootDir = path.join(__dirname, '..');
-    const jsFiles = [];
-    
-    [rootDir, srcDir].forEach(dir => {
-        if (fs.existsSync(dir)) {
-            fs.readdirSync(dir).forEach(f => {
-                if (f.endsWith('.js') && !f.includes('test') && !f.includes('spec')) {
-                    jsFiles.push(path.join(dir, f));
-                }
-            });
+test('there is something to look at, or files were only removed', () => assert.ok(Array.isArray(FILES)));
+for (const file of FILES) {
+    test(`${file} is complete`, () => {
+        const full = path.join(__dirname, '..', file);
+        const text = fs.readFileSync(full, 'utf8');
+        if (/\.(js|mjs|cjs|css|html?|json)$/i.test(file)) assert.ok(text.trim(), `${file} is empty`);
+        if (/\.(js|mjs|cjs)$/i.test(file)) {
+            const checked = spawnSync(process.execPath, ['--check', full], { encoding: 'utf8' });
+            assert.strictEqual(checked.status, 0, checked.stderr);
         }
+        if (/(^|\/)index\.html$/i.test(file)) assert.match(text, /<html|<!doctype/i, `${file} is not a complete page`);
+        if (/\.json$/i.test(file) && !/(^|\/)(tsconfig[^/]*|jsconfig|\.[^/]*)\.json$/i.test(file)) JSON.parse(text);
     });
-
-    assert.ok(jsFiles.length > 0 || fs.existsSync(htmlPath), "No implementation files found to verify");
-
-    jsFiles.forEach(file => {
-        const code = fs.readFileSync(file, 'utf8');
-        assert.ok(code.trim().length > 0, `JS file ${file} is empty`);
-        // Test parsing via Function constructor
-        try {
-            new Function(code);
-        } catch (e) {
-            // Function constructor might fail on top-level imports/exports, which is normal for ES modules
-            if (!e.message.includes('import') && !e.message.includes('export')) {
-                throw new Error(`Syntax error in ${path.basename(file)}: ${e.message}`);
-            }
-        }
-        checks++;
-        console.log(`✓ ${path.basename(file)} syntax validated`);
-    });
-
-    // 3. Verify CSS if present
-    const cssPath = path.join(__dirname, '..', 'style.css');
-    const srcCss = path.join(srcDir, 'style.css');
-    const activeCss = fs.existsSync(cssPath) ? cssPath : (fs.existsSync(srcCss) ? srcCss : null);
-    if (activeCss) {
-        const css = fs.readFileSync(activeCss, 'utf8');
-        assert.ok(css.length > 10, "CSS file is empty");
-        checks++;
-        console.log("✓ CSS styling verified");
-    }
-
-    assert.ok(checks > 0, "No smoke checks were executed");
-    console.log(`Smoke test suite passed with ${checks} verification checks.`);
-}
-
-try {
-    runSmokeTests();
-    process.exit(0);
-} catch (err) {
-    console.error("SMOKE TEST FAILED:", err.message);
-    process.exit(1);
 }
 '''
     with open(test_path, "w", encoding="utf-8") as f:
@@ -458,6 +406,30 @@ def _in_turn(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]
 async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str]) -> Tuple[bool, str]:
     """Check the tests that a task wrote, then run the whole suite against its branch."""
     return await asyncio.to_thread(_in_turn, workspace_dir, files_written)
+
+
+def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
+    with _turn, tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
+        copy = os.path.join(tmp, "repo")
+        shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
+        full = os.path.join(copy, *path.split("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(code)
+        if problem := install_dependencies(copy):
+            return False, problem, []
+        command = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", path] if path.endswith(".py") else \
+            ["node", "--test", "--test-reporter=tap", path]
+        exit_code, output = execute_test_command(command, cwd=copy)
+    names = re.findall(r"^FAILED \S+?::(\S+)|^\s*not ok \d+ - (.+)$", output, re.M)
+    names = list(dict.fromkeys(a or b.strip() for a, b in names if not b.strip().endswith((".js", ".cjs", ".mjs"))))
+    return exit_code == 0, output, names
+
+
+async def run_checks(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
+    """Run one file of checks that does not belong to the change. Returns whether all passed, the output, and the names of the failed ones.
+    There are no names when the file could not run at all."""
+    return await asyncio.to_thread(_run_one, workspace_dir, path, code)
 
 
 async def check_default_branch(workspace_dir: str, commit: str = "") -> Tuple[bool, str]:

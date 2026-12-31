@@ -44,6 +44,8 @@ ROLES: dict[str, Role] = {
         "Test the behaviour the task asks for, including one edge case and one failure case.")),
     "reviewer": Role("Code reviewer", "Compares the change with the task before it is merged", ("nemotron", "gpt", "gemini"), judges=True, brief=True),
     "security": Role("Security reviewer", "Takes a second look at logins, keys, payments and queries", ("kimi", "deepseek", "gemini"), judges=True, brief=True),
+    "examiner": Role("Examiner", "Writes checks from the task alone, without seeing the change", ("nemotron", "deepseek", "gpt")),
+    "arbiter": Role("Arbiter", "Decides whether a failed check is right or wrong", ("deepseek", "gpt", "qwen"), judges=True, brief=True),
     "analyst": Role("Bug analyst", "Finds the cause when tests fail", ("deepseek", "nemotron", "step"), brief=True),
     "fixer": Role("Bug fixer", "Repairs the change, following the analysis", ("kimi", "glm", "qwen"), advice=(
         "You are the bug fixer. A colleague's change has a problem, and an analyst looked into it. Fix the cause with the "

@@ -19,7 +19,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 WORKER_PROMPT = """You are a careful software developer. You change an existing repository to complete one task.
 
@@ -42,16 +42,19 @@ complete file
 Rules:
 - Do only what the task asks. Keep the project's language, structure, style and existing behaviour.
 - Use only packages the project already has, unless the task needs a new one. Then add it to requirements.txt or package.json.
-- Add or update tests that check the new behaviour with real assertions. Python: tests/test_*.py for pytest. JavaScript: *.test.js that `node --test` can run, unless the project has its own test script.
+- Add or update tests that check the new behaviour with real assertions. Python: tests/test_*.py for pytest. JavaScript: *.test.js that `node --test` can run, unless the project has its own test script. Load `test` from `node:test`, and load the project's files the way the project does.
+- Keep how existing files are loaded: a file with `module.exports` stays like that.
 - Never weaken or remove an existing test to make it pass.
-- No placeholders, no TODO, no shell commands."""
+- No placeholders, no TODO, no shell commands. There are no tools here and nobody runs commands for you: answer with the code blocks right away."""
 
 FENCE = re.compile(r"([ \t]*)(`{3,})([^`]*)$")
 SEARCH, REPLACE = re.compile(r"<{5,9} ?SEARCH"), re.compile(r">{5,9} ?REPLACE")
 DIFF_HEAD = re.compile(r"(--- |\+\+\+ |diff |index |new file|\\ No newline)")
 DOCUMENT = re.compile(r"\.(md|mdx|markdown|rst|adoc)$", re.I)
+CODE = re.compile(r"\.(py|[cm]?[jt]sx?|css|html?|sql|java|go|rs|rb|php|cs|c|h|cpp|json|toml)$", re.I)
 PAIR = re.compile(r"<{5,9} ?SEARCH[^\n]*\n(.*?)^={5,9}[^\n]*\n(.*?)(?:^>{5,9} ?REPLACE|\Z)", re.DOTALL | re.MULTILINE)
 SHELL = {"bash", "sh", "shell", "console", "terminal", "powershell", "cmd", "text", "txt", "diff"}
+COMMANDS = SHELL - {"text", "txt", "diff"}
 BARE_NAMES = {"dockerfile", "makefile", "procfile", "license"}
 
 
@@ -105,6 +108,8 @@ class Fence:
 
 def _name_of_block(lines: list[str], start: Fence) -> str:
     """The file a block is about. Some models write it on the line above, or in a comment on the first line."""
+    if start.info.lower().partition(" ")[0] in COMMANDS and len(start.info.split()) > 2:
+        return ""                            # ```bash cat package.json``` is a command and not a file
     if path := _path_in(start.info):
         return path
     above = next((line for line in reversed(lines[:start.line]) if line.strip()), "")
@@ -137,6 +142,13 @@ def _bare_name(lines: list[str], start: Fence) -> str:
     suits = language not in (*SHELL, "show", "plaintext") and all(letter in letters for letter in first.lower().rpartition(".")[2])      # p-y-thon, j-ava-s-cript
     code_follows = following and not FENCE.match(following) and _path_in(following) != following.strip()
     return first if suits and code_follows and _path_in(first) == first else ""
+
+
+def _repeats_name(lines: list[str], start: Fence, path: str) -> bool:
+    """Is the name of the file, which is known already, also the first line of the block? In code that line would be a mistake."""
+    first, following = ([line.strip() for line in lines[start.line + 1:] if line.strip()] + ["", ""])[:2]
+    plain = lambda name: name.replace("\\", "/").removeprefix("./")
+    return plain(first) == plain(path) and bool(following) and not FENCE.match(following) and bool(CODE.search(path))
 
 
 def _end_of_block(lines: list[str], start: Fence, later: list[Fence], document: bool) -> Optional[int]:
@@ -184,6 +196,8 @@ def _blocks(reply: str) -> Iterator[tuple[str, str, str, bool]]:
         path, begin = _name_of_block(lines, start), start.line + 1
         if not path and (path := _bare_name(lines, start)):
             begin = next(n for n in range(begin + 1, len(lines)) if lines[n].strip())
+        elif path and _repeats_name(lines, start, path):
+            begin = next(n for n in range(begin, len(lines)) if lines[n].strip()) + 1
         document = bool(DOCUMENT.search(path)) or start.info.lower() in ("markdown", "md")
         end = _end_of_block(lines, start, fences, document)
         if end is None:
@@ -400,7 +414,7 @@ def write_files(root: str, files: dict[str, Optional[str]]) -> None:
 
 
 def apply_changes(root: str, changes: list[Change], shown: set[str], original: Optional[dict[str, Optional[str]]] = None,
-                  partly: frozenset[str] | set[str] = frozenset()) -> dict[str, Optional[str]]:
+                  partly: frozenset[str] | set[str] = frozenset(), finish: Optional[Callable[[dict[str, Optional[str]]], None]] = None) -> dict[str, Optional[str]]:
     """Write the changes and return the new text per file, None for a deleted one.
 
     `original` holds the files as they were before the task, to notice tests that disappear.
@@ -408,6 +422,8 @@ def apply_changes(root: str, changes: list[Change], shown: set[str], original: O
     A file that the model has not been shown may not be replaced or deleted, because that would silently
     throw away code it does not know about. For the same reason a file it saw only `partly` can be changed in places,
     but not replaced.
+
+    `finish` gets the new texts before they are written. It may correct them, or raise an EditError.
     """
     result: dict[str, Optional[str]] = {}
     for change in changes:
@@ -431,6 +447,8 @@ def apply_changes(root: str, changes: list[Change], shown: set[str], original: O
             result[change.path] = _replace_all(old, change.pairs, change.path)
         else:
             result[change.path] = change.content
+    if finish:
+        finish(result)
     for path, text in result.items():
         _check_tests_are_kept(path, (original or {}).get(path), text)
         # A marker the model misplaced. Files that had such lines before, like a guide to git, may keep them.

@@ -15,12 +15,12 @@ from dataclasses import dataclass
 from typing import Optional
 from weakref import WeakValueDictionary
 
-from core import agents, context_manager, events, issues, pm_llm, progress, settings, team
+from core import agents, context_manager, conventions, events, examiner, issues, pm_llm, progress, settings, team
 from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, make_diff, parse_changes, parse_looks, read_text, write_files
 from core.git_agent import Checks, Conflict, GitAgent, GitHubError, MergeRefused, Moved, NothingChanged, PushedMeanwhile, Unreachable, slugify
 from core.models import Task, TaskStatus
 from core.pm_llm import NoModelAvailable, Reply, call_llm, current_task, parse_json_reply
-from core.qa_runner import check_default_branch, is_test_file, verify_and_run_task_tests
+from core.qa_runner import check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
 from core.repo_map import RepoMap, excerpt, share
 from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
@@ -29,8 +29,12 @@ from db.connection import transaction
 
 HEARTBEAT_SECONDS = 60
 MAX_ATTEMPTS = int(os.environ.get("SWARM_MAX_ATTEMPTS", "4"))
+FRESH_START = 4              # the attempt that starts from the original files, when the repairs did not work. Models go in circles after a few of them
+MAX_SLIPS = 2                # answers that could not be used and do not count as an attempt
 TASK_MINUTES = int(os.environ.get("SWARM_TASK_TIMEOUT_MINUTES", "45"))
 CONTEXT_CHARS = int(os.environ.get("SWARM_CONTEXT_CHARS", "90000"))
+EXAMINER = os.environ.get("SWARM_EXAMINER", "1") == "1"      # see core/examiner.py
+NOT_LOADED = "(the file with the checks could not run)"
 MAX_LOOKS = 2                    # how often a developer may ask to see more before it has to write
 MAX_WAITS = 5                    # how often a finished change waits for a reviewer with free quota before a person decides
 MAX_MOVES = 5                    # how often the default branch may change under a finished change before a person decides
@@ -50,8 +54,9 @@ Answer with JSON only: {"files": ["path", ...], "plan": "two or three sentences"
 DOCUMENTS = (".md", ".mdx", ".rst", ".txt", ".adoc", "license")
 
 ANALYST_PROMPT = """You are the bug analyst. A colleague's change failed its tests or was rejected in review. Find the cause.
-Answer in at most 150 words: the cause, the file and the lines, and what exactly has to change. Say so if the test is wrong rather than
-the code. Do not write the complete code."""
+Answer in at most 150 words: the cause, the file and the lines, and what exactly has to change. Do not write the complete code.
+A test of the colleague can be wrong, too. So first look for the words of the task that demand what the failed test expects, and quote them.
+When the task does not say it, the test is wrong: then the test has to change, and the code stays as it is."""
 
 SENSITIVE = re.compile(r"password|passwd|secret|token|session|cookie|auth|login|crypt|payment|\b(select|insert|update|delete)\b.+\b(from|into|set|where)\b", re.I)
 
@@ -110,6 +115,7 @@ class Run:
         self.ranges: dict[str, list[tuple[int, int]]] = {}
         self.explored = False
         self.found: list[str] = []                      # what a developer searched for
+        self.dropped: tuple[dict, dict] = ({}, {})      # the version that a fresh start left behind, before and after
         self.missed = ""                                # lines that a developer could not find
         self.shown: set[str] = set()                    # files the writer sees completely
         self.partly: set[str] = set()
@@ -118,13 +124,16 @@ class Run:
         self.attempt = 0
         self.wish = ""                                  # what a person wants to be different now
         self.feedback = ""                              # what is wrong with the version in the folder
+        self.failing = False                            # that version fails tests, which is worse than a doubt of the reviewer
         self.slip = ""                                  # why the last answer could not be used
+        self.slips = 0                                  # how many of them did not count as an attempt
         self.usable = False                             # the folder holds a version of the change
         self.judged = True                              # False while that version waits for its tests and its review
         self.writer: Optional[Writer] = None
         self.tried: list[str] = []
         self.tools: list[str] = []
         self.waits = 0
+        self.checks: dict = {}                          # what the examiner wrote, and which of it turned out to be wrong
         self.on_github = ""                             # the commit of the pull request that this run started from
         self.keep = False                               # that commit passed everything, so only something better may replace it
 
@@ -166,8 +175,8 @@ class Run:
         w = self.writer
         await progress.save(self.task.id, self.claim, {
             "base": base, "files": files, "pull_request": self.pushed or self.on_github, "keep": self.keep and not self.pushed,
-            "attempt": self.attempt, "wish": self.wish, "feedback": self.feedback, "slip": self.slip, "judged": self.judged,
-            "tried": self.tried, "tools": self.tools, "waits": self.waits,
+            "attempt": self.attempt, "wish": self.wish, "feedback": self.feedback, "slip": self.slip, "slips": self.slips, "judged": self.judged, "failing": self.failing,
+            "tried": self.tried, "tools": self.tools, "waits": self.waits, "checks": self.checks,
             "writer": w and {"provider": w.model.provider, "name": w.model.name, "call_id": w.call_id, "label": w.label}})
 
     async def pick_up(self) -> None:
@@ -218,8 +227,9 @@ class Run:
             await self.step("problem", "The earlier work does not fit any more, so the team starts from the beginning", str(e))
             return
         if files is not None or not self.on_github:
-            self.attempt, self.waits = state.get("attempt", 0), state.get("waits", 0)
-            self.feedback, self.slip = state.get("feedback", ""), state.get("slip", "")
+            self.attempt, self.waits, self.slips = state.get("attempt", 0), state.get("waits", 0), state.get("slips", 0)
+            self.feedback, self.slip, self.checks = state.get("feedback", ""), state.get("slip", ""), state.get("checks", {})
+            self.failing = state.get("failing", False)
             if (w := state.get("writer")) and self.usable:
                 self.writer = Writer(Model(w["provider"], w["name"]), w["call_id"], w["label"])
                 self.judged = state.get("judged", True)
@@ -334,6 +344,14 @@ class Run:
         if self.slip:
             text += f"\n\nA colleague tried before you, but the answer could not be used: {self.slip}\nDo not make the same mistake."
         return text
+
+    def tidy(self, texts: dict[str, Optional[str]]) -> None:
+        conventions.tidy(self.folder, self.text, self.before, texts)
+
+    def own_tests(self) -> str:
+        """The tests that came with the change. Nobody has checked them, and the older ones hold."""
+        new = [p for p, text in self.after.items() if text is not None and self.before.get(p) is None and is_test_file(p)]
+        return f"\n\nThese tests are new in this change, so they can be wrong: {', '.join(new)}" if new else ""
 
     def reminder(self) -> str:
         """The end of the prompt. Small models forget to name the file, or copy the path of the example in their instructions."""
@@ -533,7 +551,11 @@ async def _work(run: Run) -> None:
         if run.judged:
             run.attempt += 1
             await update_task_status(run.task.id, TaskStatus.IN_PROGRESS, retry_count=run.attempt - 1, claim=run.claim)
+            if run.attempt == FRESH_START and run.usable and run.failing and not (run.wish or run.pr or run.on_github):
+                await _start_fresh(run)
             if not await _write(run):
+                if run.slips < MAX_SLIPS:            # an answer that nobody could read says little about the task
+                    run.slips, run.attempt = run.slips + 1, run.attempt - 1
                 await run.save()
                 continue
             run.judged = False
@@ -545,6 +567,18 @@ async def _work(run: Run) -> None:
     await _give_up(run)
 
 
+async def _start_fresh(run: Run) -> None:
+    """The next one writes the change from the original files, and knows only what was wrong with the last version."""
+    run.dropped = (run.before, run.after)
+    run.files = list(dict.fromkeys([*(p for p in run.after if run.before.get(p) is not None), *run.files]))
+    await run.git.create_branch(run.branch)
+    run.before, run.after, run.usable, run.failing = {}, {}, False, False
+    run.repo, run.found = RepoMap(run.folder), []
+    run.feedback = (f"Colleagues tried {run.attempt - 1} times and did not succeed, so you start again from the original files and in your own way. "
+                    f"This was wrong with their last version, which you do not see:\n{run.feedback[:4000]}")
+    await run.step("plan", "The repairs did not work, so the next one starts again from the original files")
+
+
 # ---- Writing ----
 
 async def _write(run: Run) -> bool:
@@ -553,7 +587,7 @@ async def _write(run: Run) -> bool:
     # Every attempt sees the files as they are now, so a retry repairs the last version instead of starting over.
     role = "fixer" if run.usable else run.specialist
     # Easy tasks start with a junior, which means a small model. When that fails, the strong models take over.
-    junior = run.attempt == 1 and not run.wish and team.is_junior_work(run.specialist, task.complexity_score)
+    junior = run.attempt == 1 and not run.wish and not run.slip and team.is_junior_work(run.specialist, task.complexity_score)
     answer = None
     if len(run.tools) < agents.MAX_TURNS and await agents.can_help(task.complexity_score, run.attempt):
         answer, reply = await _ask_tool(run, role, f"{team.ROLES[role].advice}\n\n{run.text}{run.hints}{run.note}{run.problem()}", tuple(run.tools))
@@ -574,7 +608,7 @@ async def _write(run: Run) -> bool:
         code = [c.path for c in changes if not c.path.lower().endswith(DOCUMENTS)]
         if run.specialist == "docs" and code:
             raise EditError(f"This task is about documentation only. Do not change {', '.join(code)}.")
-        written = apply_changes(folder, changes, run.shown, run.before, run.partly)
+        written = apply_changes(folder, changes, run.shown, run.before, run.partly, run.tidy)
         run.after |= written
     except ValueError as e:
         run.slip = str(e)
@@ -634,6 +668,7 @@ async def _judge(run: Run) -> bool:
     diff, writer = make_diff(run.before, run.after), run.writer
     passed, output = await verify_and_run_task_tests(run.folder, run.after)
     await run.step("tests", f"Tests {'passed' if passed else 'failed'}", output)
+    run.failing = not passed
     if not passed:
         await run.rejected("tests_failed")
         run.feedback = f"The tests failed:\n{output[-min(6000, run.budget // 4):]}"
@@ -641,15 +676,22 @@ async def _judge(run: Run) -> bool:
             run.feedback += await _analyse(run, diff)
         return False
 
+    if EXAMINER and (problem := await _examine(run)):
+        run.feedback, run.failing = problem, True
+        await run.rejected("rejected")
+        return False
+
     # Review by another family of models. A diff hides what is just outside of it, such as an import. Small files are shown in full as well.
     whole = "\n\n".join(f"=== {p} ===\n{text}" for p, text in run.after.items() if text is not None)
     change = f"{diff}\n\nThe changed files as they are now:\n{whole}" if len(diff) + len(whole) <= 12_000 else diff
     approved, review, reviewer = None, "The change is too long for a review by the available models.", ""
     if len(change) <= run.budget:
-        approved, review, reviewer = await _review(run, change, "reviewer")
+        approved, review, reviewer, proof = await _review(run, change, "reviewer")
+        if approved is False and proof:
+            approved, review, reviewer = await _prove(run, change, review, reviewer, proof)
     await run.step("review", {True: f"Code reviewer ({reviewer}) approved", False: f"Code reviewer ({reviewer}) rejected it", None: "Not reviewed"}[approved], review)
     if approved and SENSITIVE.search("\n".join(line for line in diff.splitlines() if line.startswith("+"))):
-        safe, note, by = await _review(run, change, "security")
+        safe, note, by, _ = await _review(run, change, "security")
         await run.step("review", {True: f"Security reviewer ({by}) approved", False: f"Security reviewer ({by}) rejected it", None: "No security review"}[safe], note)
         if safe is not True:
             approved, review = safe, note
@@ -660,7 +702,71 @@ async def _judge(run: Run) -> bool:
     return await _deliver(run, approved, review, output)
 
 
-async def _review(run: Run, change: str, role: str) -> tuple[Optional[bool], str, str]:
+async def _try(run: Run, language: str, code: str) -> tuple[bool, str, list[str]]:
+    """Run checks that do not belong to the change against it."""
+    path = examiner.PATHS[language]
+    return await run_checks(run.folder, path, conventions.loaded(run.folder, path, code) if language == "js" else code)
+
+
+async def _examine(run: Run) -> str:
+    """Try the change with checks from somebody who has not seen it. Returns what is wrong with the change, or nothing."""
+    if run.specialist == "docs" or run.wish or not (language := examiner.language_of(p for p, text in run.after.items() if text is not None and not is_test_file(p))):
+        return ""
+    if not run.checks:
+        old = {p: run.before[p] if p in run.before else read_text(run.folder, p) for p in dict.fromkeys([*run.before, *run.files])}
+        old = {p: text for p, text in old.items() if text is not None}
+        given = share({p: len(text) for p, text in old.items()}, run.room())
+        project = "\n\n".join(f"=== {p} ===\n{old[p]}" for p, size in given.items() if size == len(old[p]))
+        written = await examiner.write_checks(run.text, project or "(no files)", language, run.writer.model.family)
+        run.checks = {"code": written[0], "by": written[1], "wrong": []} if written else {"code": ""}
+        await run.save()
+    code = run.checks["code"]
+    if not code:
+        return ""
+    passed, output, failed = await _try(run, language, code)
+    failed = [] if passed else [f for f in failed or [NOT_LOADED] if f not in run.checks["wrong"]]
+    if not failed:
+        await run.step("tests", "Independent checks passed", code)
+        return ""
+    provider, _, name = run.checks["by"].partition("/")
+    right = await examiner.confirm(run.text, code, output, failed, Model(provider, name).family)
+    if right is None:
+        await run.step("tests", "Independent checks: nobody could decide about those that failed", f"{', '.join(failed)}\n\n{output[-3000:]}\n\n{code}")
+        return ""
+    run.checks["wrong"] += [f for f in failed if f not in right]
+    if not right:
+        await run.step("tests", "Independent checks: what failed is not demanded by the task", f"{', '.join(failed)}\n\n{output[-3000:]}\n\n{code}")
+        return ""
+    reasons = "\n".join(f"- {name}: {reason}" for name, reason in right.items())
+    await run.step("tests", f"Independent checks: {len(right)} failed", f"{reasons}\n\n{output[-3000:]}\n\n{code}")
+    return (f"Colleagues who know only the task wrote checks for it. These fail, and the task demands them:\n{reasons}\n\n"
+            f"The checks:\n{code}\n\nTheir output:\n{output[-min(3000, run.budget // 6):]}\n\n"
+            "Correct the code so that it does what the task says. Do not add this file, but correct your own tests when they expect something else.")
+
+
+async def _prove(run: Run, change: str, review: str, reviewer: str, proof: str) -> tuple[Optional[bool], str, str]:
+    """Run the test with which the reviewer wants to show the mistake. When the change passes it, the claim is wrong, and the reviewer decides again."""
+    language = examiner.language_of(p for p, text in run.after.items() if text is not None and not is_test_file(p))
+    if not language or not inspect_test_content(proof)[0]:
+        return False, review, reviewer
+    passed, output, failed = await _try(run, language, proof)
+    if not passed and not failed:
+        return False, review, reviewer               # the test could not run, which says nothing
+    why = "the test that should show the mistake passes with the change"
+    if failed:
+        provider, _, name = reviewer.partition("/")
+        right = await examiner.confirm(run.text, proof, output, failed, Model(provider, name).family)
+        if right or right is None:
+            reasons = "".join(f"\n- {reason}" for reason in (right or {}).values())
+            return False, f"{review}\n\nThis test of the reviewer fails:\n{proof}\n{reasons}\n\nIts output:\n{output[-1500:]}", reviewer
+        why = "the test that should show the mistake demands something that the task does not say"
+    await run.step("review", f"Code reviewer ({reviewer}) had a doubt, but {why}", f"{review}\n\n{proof}")
+    again = await _review(run, f"{change}\n\nA colleague wanted to reject this change:\n{review}\n\nBut {why}:\n{proof}\n\n"
+                          "So that reason is refuted. Reject the change only for another mistake.", "reviewer")
+    return again[:3]
+
+
+async def _review(run: Run, change: str, role: str) -> tuple[Optional[bool], str, str, str]:
     """When every reviewer is out of quota, the finished change waits a while for one. After that a person decides."""
     try:
         return await review_change(run.text, change, run.writer.model.family, role)
@@ -669,7 +775,7 @@ async def _review(run: Run, change: str, role: str) -> tuple[Optional[bool], str
             run.waits += 1
             await run.save()
             raise
-        return None, f"No independent review: {e}", ""
+        return None, f"No independent review: {e}", "", ""
 
 
 async def _ask_tool(run: Run, role: str, prompt: str, tried: tuple[str, ...]) -> tuple[Optional[agents.Answer], Optional[Reply]]:
@@ -696,7 +802,7 @@ async def _analyse(run: Run, diff: str) -> str:
     try:
         reply = await call_llm([
             {"role": "system", "content": ANALYST_PROMPT},
-            {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\n{run.feedback}"},
+            {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\n{run.feedback}{run.own_tests()}"},
         ], role="analyst", avoid_family=run.writer.model.family)
     except NoModelAvailable:
         return ""
@@ -706,17 +812,21 @@ async def _analyse(run: Run, diff: str) -> str:
 
 async def _add_tests(run: Run, diff: str, writer_family: str) -> None:
     """The test engineer steps in when the developer delivered no tests. A failure here does not stop the task."""
+    messages = [
+        {"role": "system", "content": f"{WORKER_PROMPT}\n\n{team.ROLES['tester'].advice}"},
+        {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\nFiles:\n{run.show_files(run.room(diff[:20_000]), run.text)}"},
+    ]
     try:
-        reply = await call_llm([
-            {"role": "system", "content": f"{WORKER_PROMPT}\n\n{team.ROLES['tester'].advice}"},
-            {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\nFiles:\n{run.show_files(run.room(diff[:20_000]), run.text)}"},
-        ], role="tester", avoid_family=writer_family)
+        try:
+            reply = await call_llm(messages, role="tester", avoid_family=writer_family)
+        except NoModelAvailable:
+            reply = await call_llm(messages, role="tester")          # tests by the same family are better than none
         changes = [c for c in parse_changes(reply.text, reply.finished) if is_test_file(c.path) and not c.delete]
         if not changes:
             raise ValueError("The answer contains no test file.")
         for change in changes:
             run.before.setdefault(change.path, read_text(run.folder, change.path))
-        written = apply_changes(run.folder, changes, run.shown, run.before, run.partly)
+        written = apply_changes(run.folder, changes, run.shown, run.before, run.partly, run.tidy)
     except (NoModelAvailable, ValueError) as e:
         await run.step("problem", "The test engineer delivered nothing usable", str(e))
         return
@@ -884,6 +994,10 @@ async def _wait_for_checks(run: Run) -> Checks:
 
 
 async def _give_up(run: Run) -> None:
+    if not run.usable and run.dropped[1]:       # the fresh start brought nothing, and the version before it is still a starting point
+        write_files(run.folder, run.dropped[1])
+        await run.git.commit_changes(f"Task #{run.task.id}: {run.task.title}")
+        (run.before, run.after), run.usable = run.dropped, True
     reason = "\n\n".join(filter(None, (run.feedback, run.slip and f"The last answer could not be used: {run.slip}")))
     if run.keep and not run.pushed:
         # Asking for a change must never leave somebody with less than they had.

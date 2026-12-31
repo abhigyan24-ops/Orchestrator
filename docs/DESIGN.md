@@ -18,6 +18,8 @@ No single free plan is enough to build software. Each one allows a limited numbe
 | Frontend, backend, database, cloud, general developer | Writes the change and its tests | small for difficulty 1 and 2 (junior), strong for 3 to 5 (senior) |
 | Technical writer | README files and guides | small |
 | Test engineer | Writes tests when the developer delivered none | strong, other family than the developer |
+| Examiner | Writes checks from the task alone, without seeing the change | strong, other family than the developer if there is one |
+| Arbiter | Decides whether a failed check is right, also without seeing the change | strong, other family than the examiner if there is one |
 | Code reviewer | Compares the change with the task | strong, other family than the developer |
 | Security reviewer | Second look when a change touches logins, keys, payments or queries | strong, other family than the developer |
 | Bug analyst | Finds the cause when tests fail. After a rejected review the reviewer has already named it | strong, other family than the developer |
@@ -74,6 +76,8 @@ claim the task ─ clone ─ check that the branch is healthy
       │                                              │
    run the tests ───────────── failed ───────────────┤
       │                                              │
+   checks by an examiner ─── demanded, failed ───────┤
+      │                                              │
    code review by another family ─── rejected ───────┤
       │                                              │
    (security review, if sensitive) ── rejected ──────┤
@@ -86,6 +90,14 @@ claim the task ─ clone ─ check that the branch is healthy
 ```
 
 There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to a different model first. After that the task stops and shows what went wrong.
+
+**The examiner.** The writer's own tests share the writer's mistakes, and a reviewer who reads wrong code tends to believe it. So a model that sees only the task and the project as it was before writes a few small checks ([core/examiner.py](../core/examiner.py)). Such checks can be wrong as well, mostly in their expected value. A failed one counts only when an arbiter, which does not see the change either, names the sentence of the task that demands it, and that sentence has to be in the task word for word. The checks are written once, run again after every repair, and do not become part of the change. `SWARM_EXAMINER=0` turns this off.
+
+**A rejection needs a proof.** Studies found that models reject correct code too often, and more so the longer they explain. So a reviewer who rejects a change also writes a small test that shows the mistake, and the program runs it. If it fails, and the arbiter finds the sentence of the task that demands it, the bug fixer gets the test and its output. If it passes, or asks for something the task does not say, that reason is refuted and the reviewer decides once more. A reviewer who cannot show the mistake with a test may still reject.
+
+**Starting again.** A model that repairs its own idea goes in circles after a few tries. When the version after the third attempt still fails, the fourth begins with the original files and knows only what was wrong. If that brings nothing, the version before it stays as the starting point for a person.
+
+**What needs no model.** Some mistakes repeat, and a program sees them at once ([core/conventions.py](../core/conventions.py)). A JavaScript test that uses `describe` without loading it gets the missing line. A repair that would turn a file with `module.exports` into an ES module is refused, unless the task is about that, because everything that uses the file would break while its own test passes. And up to 2 answers that nobody can read do not count as attempts.
 
 A person decides in these cases, even if everything passed:
 
@@ -145,6 +157,8 @@ The preferences differ per role on purpose, so the quotas of all providers are u
 **Fall back.** When a call fails, a model of another provider gets it, because models of one provider often fail together. A limit puts the model to rest for as long as the provider says. A provider that lets a request hang is asked last for 15 minutes. A refused key puts the whole provider to rest.
 
 **Short answers.** Some free plans also limit the answer, such as Groq with 1,000 answer tokens a minute for its Qwen model. Nobody says so before the first refusal. The call is then repeated at once with less room when that is enough, as it is for a review or an analysis. Code goes to another model. The router remembers the limit until the next start.
+
+**Too much thinking.** Some models think before they answer, and both share one limit. On a hard task nothing may be left for the answer. Resting does not help then, so the model is asked again at once with less thinking.
 
 **Wait.** Many free plans have limits per minute. When every model rests for less than 90 seconds, the call simply waits, because starting the task again would cost more. Otherwise the task goes back to the queue, and returns when there is a model with quota for a request of that size.
 

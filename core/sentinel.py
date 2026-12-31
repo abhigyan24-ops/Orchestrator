@@ -1,5 +1,6 @@
 import html
 import os
+import re
 from datetime import datetime, timezone
 import aiohttp
 
@@ -97,7 +98,10 @@ Reject the change if:
 Do not reject for style, naming or taste, and do not ask for extras. The tests were already run and passed.
 Before you reject, check your reason against the diff once more. Name the exact line and an example of what goes wrong. If you cannot, approve.
 
-Answer with JSON only: {"status": "APPROVED" or "REJECTED", "feedback": "what is wrong, in which file, and how to fix it"}"""
+Answer with JSON only: {"status": "APPROVED" or "REJECTED", "feedback": "what is wrong, in which file, and how to fix it", "proof": "..."}
+
+"proof" is for a rejection of Python or JavaScript code, otherwise leave it empty: a complete test file of at most 15 lines that fails because of the mistake.
+It is run in the folder tests, with pytest or with `node:test` and `node:assert`. Load the project's files as the project does, for example '../lib/x.js'."""
 
 
 SECURITY_PROMPT = """You are the security reviewer. The change below touches logins, keys, payments or database queries.
@@ -107,10 +111,11 @@ unsafe handling of user input. Name the line, how it can be abused, and the fix.
 Answer with JSON only: {"status": "APPROVED" or "REJECTED", "feedback": "..."}"""
 
 
-async def review_change(task_text: str, diff: str, writer_family: str, role: str = "reviewer") -> tuple[bool | None, str, str]:
+async def review_change(task_text: str, diff: str, writer_family: str, role: str = "reviewer") -> tuple[bool | None, str, str, str]:
     """Ask a model of another family to review the change.
 
-    Returns (approved, feedback, reviewer). approved is None when no review happened. NoModelAvailable is passed on.
+    Returns (approved, feedback, reviewer, proof). approved is None when no review happened. The proof is a test that shows the mistake,
+    if the reviewer wrote one. NoModelAvailable is passed on.
     """
     messages = [
         {"role": "system", "content": SECURITY_PROMPT if role == "security" else REVIEW_PROMPT},
@@ -122,12 +127,18 @@ async def review_change(task_text: str, diff: str, writer_family: str, role: str
         status = str(data.get("status", "")).upper()
         if status not in ("APPROVED", "REJECTED"):
             raise ValueError("The review has no clear result.")
-        return status == "APPROVED", str(data.get("feedback") or "No reason given."), reply.model.id
+        return status == "APPROVED", str(data.get("feedback") or "No reason given."), reply.model.id, _code(data.get("proof"))
     except NoModelAvailable:
         raise
     except Exception as e:
         # Without a review the change must not be merged automatically.
-        return None, f"No independent review: {e}", ""
+        return None, f"No independent review: {e}", "", ""
+
+
+def _code(text) -> str:
+    """The code of a proof. Some models put a fence around it."""
+    text = text if isinstance(text, str) else ""
+    return re.sub(r"^\s*```[^\n]*\n|\n?```\s*$", "", text).strip()
 
 
 # The failures that were already reported, per project, so the same ones do not raise an alert every five minutes.

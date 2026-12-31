@@ -70,6 +70,7 @@ def bench(tmp_path, monkeypatch, db_pool):
     monkeypatch.setattr(swarm, "CHECKS_PAUSE", 0)
     monkeypatch.setattr(swarm, "FIRST_CHECK_SECONDS", (0, 0))
     monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(swarm, "MAX_SLIPS", 0)
     monkeypatch.setattr(router, "_loaded_at", float("inf"))
     monkeypatch.setattr(router, "providers", {"test": Provider("test", "Test", (), (), "", models=[Model("test", "glm-1")])})
     monkeypatch.setattr(router, "_resting", {})
@@ -346,6 +347,69 @@ async def test_the_reason_of_a_failure_survives_an_unusable_answer(bench, monkey
     assert task.status == TaskStatus.DONE, task.result_summary
     last = bench.models.prompts["developer"][2]
     assert "It adds instead of multiplying." in last and "The answer has no code block" in last
+
+
+@pytest.mark.asyncio
+async def test_the_first_answers_that_nobody_can_read_are_not_attempts(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "MAX_SLIPS", 2)
+    bench.play(["<tool_call>Read app.py</tool_call>", BAD, "I would multiply.", FIX])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE and task.retry_count == 1, task.result_summary
+    bench.play(["Nothing."] * 9)
+    task = await bench.run()
+    assert task.status == TaskStatus.FAILED and len(bench.models.answers["developer"]) == 5, "2 slips and 2 attempts, and then it is over"
+
+
+@pytest.mark.asyncio
+async def test_after_repairs_that_do_not_work_the_last_attempt_starts_again(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(swarm, "FRESH_START", 3)
+    bench.play([BAD, change("a - b").replace("    return a + b\n=======\n    return a + b", "def mul(a, b):\n    return a + b\n=======", 1), GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE and task.retry_count == 2, task.result_summary
+    last = bench.models.prompts["developer"][2]
+    assert "start again from the original files" in last and "def mul" not in last.split("Files:")[1].split("Colleagues tried")[0]
+    assert "return a * b" in bench.show("app.py") and "a - b" not in bench.show("app.py")
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_start_that_brings_nothing_keeps_the_version_before(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "FRESH_START", 2)
+    bench.play([BAD, "I give up."])
+    task = await bench.run()
+    assert task.status == TaskStatus.TESTS_FAILED and task.pr_url, task.result_summary
+    assert "def mul" in bench.show("app.py", BRANCH)
+
+
+@pytest.mark.asyncio
+async def test_a_doubt_of_the_reviewer_is_no_reason_to_start_again(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "FRESH_START", 2)
+    bench.play([GOOD, FIX.replace("a + b", "a * b", 1).replace("return a * b\n>>>", "return b * a\n>>>")], [NO, YES])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert "return b * a" in bench.show("app.py")
+
+
+@pytest.mark.asyncio
+async def test_slips_are_remembered_during_a_pause(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "MAX_SLIPS", 2)
+    monkeypatch.setattr(router, "can_go_on", lambda number: True)
+    bench.play(["Nothing.", "Nothing.", no_quota, "Nothing.", "Nothing.", GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.WAITING_QUOTA
+    assert (await bench.go_on(task.id)).status == TaskStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_a_repair_does_not_change_how_a_file_is_loaded(bench):
+    push_files(bench.folder, bench.bare, {"lib/a.js": "module.exports = { a: 1 };\n"}, "lib")
+    new = "```js lib/a.js\nexport const a = 2;\n```\n```js tests/a.test.js\nimport { a } from '../lib/a.js';\ntest('a', () => { if (a !== 2) throw 1; });\n```"
+    old = "```js lib/a.js\nmodule.exports = { a: 2 };\n```\n```js tests/a.test.js\nconst assert = require('assert');\nconst { a } = require('../lib/a.js');\ntest('a', () => assert.equal(a, 2));\n```"
+    bench.play([new, old])
+    task = await bench.run(description="Make a two")
+    assert "ES module" in bench.models.prompts["developer"][1]
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert bench.show("tests/a.test.js").startswith("const { test } = require('node:test');")
 
 
 # ---- What a person wants to be different ----
@@ -885,6 +949,14 @@ async def test_the_test_engineer_steps_in_when_there_are_no_tests(bench):
     task = await bench.run()
     assert task.status == TaskStatus.DONE, task.result_summary
     assert "mul(2, 3)" in bench.show("tests/test_mul.py") and "broken" not in bench.show("app.py")
+
+
+@pytest.mark.asyncio
+async def test_tests_by_the_same_family_are_better_than_none(bench):
+    code, tests = GOOD.split("```python tests/")
+    bench.play([code], tester=[None, "```python tests/" + tests])
+    assert (await bench.run()).status == TaskStatus.DONE and "mul(2, 3)" in bench.show("tests/test_mul.py")
+    assert [o.get("avoid_family") for role, o in bench.models.options if role == "tester"] == ["glm", None]
 
 
 @pytest.mark.asyncio
