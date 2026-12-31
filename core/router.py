@@ -48,6 +48,7 @@ class Provider:
     request_limit: int = 0       # a cap per request below the model's own context, 0 for none
     daily: int = 200             # free requests a day, only used to spread the work
     shared: bool = False         # the daily number counts for all models together
+    daily_tokens: int = 0        # some also count the tokens of a day, for each model. 0 when nobody says so
     base_url: str = ""           # set for providers that are reached through their OpenAI-compatible API
     key: str = ""
     problem: str = ""            # why the provider cannot be used right now
@@ -58,7 +59,7 @@ def _providers() -> list[Provider]:
     return [
         # Groq's free plan allows 8,000 tokens a minute, so one larger request can never succeed.
         Provider("groq", "Groq", ("FALLBACK_PM_KEY", "GROQ_API_KEY"), ("FALLBACK_PM_MODEL",),
-                 "https://console.groq.com/keys", request_limit=int(os.environ.get("GROQ_REQUEST_LIMIT", "8000")), daily=100),
+                 "https://console.groq.com/keys", request_limit=int(os.environ.get("GROQ_REQUEST_LIMIT", "8000")), daily=100, daily_tokens=200_000),
         Provider("gemini", "Google Gemini", ("GEMINI_API_KEY",), ("GEMINI_PM_MODEL",),
                  "https://aistudio.google.com/apikey"),
         Provider("openrouter", "OpenRouter", ("OPENROUTER_API_KEY",),
@@ -115,6 +116,7 @@ class Router:
         self._answer_limit: dict[str, int] = {}            # model id -> most tokens in one answer, see shorten()
         self._record: dict[str, tuple[int, int]] = {}      # model id -> (passed, tried)
         self.waiting: dict[int, tuple] = {}                # task that waits for quota -> what no model could take, see free_in()
+        self._tokens: dict[str, deque] = defaultdict(deque)  # model id -> time and tokens of the calls of the last 24 hours
         self._calls: dict[str, deque] = defaultdict(deque) # model or provider id -> times of the calls of the last 24 hours
 
     # ---- Discover ----
@@ -217,13 +219,16 @@ class Router:
                 "AND created_at > NOW() - INTERVAL '60 days' GROUP BY 1"
             )
             calls = await c.fetch(
-                "SELECT provider, model, EXTRACT(EPOCH FROM NOW() - created_at)::float AS age FROM llm_calls "
+                "SELECT provider, model, EXTRACT(EPOCH FROM NOW() - created_at)::float AS age, prompt_tokens + completion_tokens AS tokens FROM llm_calls "
                 "WHERE created_at > NOW() - INTERVAL '24 hours' ORDER BY created_at"
             )
         self._record = {r["id"]: (r["passed"], r["tried"]) for r in rows}
         self._calls.clear()
+        self._tokens.clear()
         for r in calls:
-            self._note_call(r["provider"], f"{r['provider']}/{r['model']}", time.monotonic() - r["age"])
+            at = time.monotonic() - r["age"]
+            self._note_call(r["provider"], f"{r['provider']}/{r['model']}", at)
+            self._tokens[f"{r['provider']}/{r['model']}"].append((at, r["tokens"] or 0))
 
     # ---- Rank and route ----
 
@@ -248,6 +253,19 @@ class Router:
     def started(self, model: Model) -> None:
         self._note_call(model.provider, model.id, time.monotonic())
 
+    def spent(self, model: Model, tokens: int) -> None:
+        self._tokens[model.id].append((time.monotonic(), tokens))
+
+    def tokens_today(self, model: Model) -> tuple[int, int]:
+        """Tokens in the last 24 hours, and how many are free. Often these run out long before the requests do."""
+        provider = self.providers.get(model.provider)
+        if provider is None or not provider.daily_tokens:
+            return 0, 0
+        spent = self._tokens[model.id]
+        while spent and spent[0][0] < time.monotonic() - 86_400:
+            spent.popleft()
+        return sum(tokens for _, tokens in spent), provider.daily_tokens
+
     def used_today(self, model: Model) -> tuple[int, int]:
         """Requests in the last 24 hours, and how many are free. For a shared quota, those of the whole provider."""
         provider = self.providers.get(model.provider)
@@ -263,8 +281,10 @@ class Router:
         used, daily = self.used_today(model)
         if not daily:
             return 0.0
+        tokens, free = self.tokens_today(model)
+        share = max(used / daily, tokens / free if free else 0)
         minute = sum(1 for at in list(self._calls[model.id])[-20:] if at > time.monotonic() - 60)
-        return 4 * min(1.5, used / daily) + 0.4 * minute
+        return 4 * min(1.5, share) + 0.4 * minute
 
     def limit(self, model: Model) -> int:
         provider = self.providers.get(model.provider)
@@ -377,9 +397,9 @@ class Router:
             for m in sorted(p.models, key=self.score, reverse=True):
                 until, reason = max(self._resting.get(m.id, (0, "")), self._resting.get(p.name, (0, "")))
                 passed, tried = self._record.get(m.id, (0, 0))
-                used, daily = self.used_today(m)
+                (used, daily), (tokens, free_tokens) = self.used_today(m), self.tokens_today(m)
                 models.append({
-                    "used_today": used, "daily": daily,
+                    "used_today": used, "daily": daily, "tokens_today": tokens, "daily_tokens": free_tokens,
                     "name": m.name, "family": m.family, "score": round(self.score(m), 1), "limit": self.limit(m),
                     "passed": passed, "tried": tried, "rests_for": max(0, round(until - now)), "reason": reason if until > now else "",
                 })

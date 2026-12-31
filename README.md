@@ -26,7 +26,7 @@ To give the team access to a repository, add a GitHub token on the Keys page. Us
 
 | Provider | Key | Good to know |
 |---|---|---|
-| Groq | `GROQ_API_KEY` or `FALLBACK_PM_KEY` | Very fast. At most 8,000 tokens per request and minute |
+| Groq | `GROQ_API_KEY` or `FALLBACK_PM_KEY` | Very fast. At most 8,000 tokens per request and minute, and 100 requests or 200,000 tokens per model and day |
 | Google Gemini | `GEMINI_API_KEY` | Long prompts |
 | OpenRouter | `OPENROUTER_API_KEY` | Many model families with one key, 50 free requests a day |
 | Mistral | `MISTRAL_API_KEY` | The free plan may train on requests |

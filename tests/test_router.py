@@ -339,6 +339,19 @@ def test_work_is_spread_over_the_providers():
     assert max(map(used.count, set(used))) <= 18
 
 
+def test_the_tokens_of_a_day_count_as_well():
+    """Groq stops gpt-oss-120b after 200,000 tokens, when half of its requests are still left."""
+    r = make(STRONG, OTHER)
+    r.providers["nvidia"].daily, r.providers["nvidia"].daily_tokens = 100, 200_000
+    before = r.score(STRONG) - r.pressure(STRONG)
+    r._note_call("nvidia", STRONG.id, __import__("time").monotonic() - 3600)
+    r.spent(STRONG, 150_000)
+    assert r.score(STRONG) - r.pressure(STRONG) == before - 3 and r.tokens_today(OTHER) == (0, 0)
+    r._tokens[STRONG.id][0] = (__import__("time").monotonic() - 90_000, 150_000)
+    assert r.tokens_today(STRONG) == (0, 200_000)
+    assert [m["daily_tokens"] for p in r.overview() if p["name"] == "nvidia" for m in p["models"]] == [200_000]
+
+
 def test_a_small_daily_quota_is_saved():
     r = make(STRONG, OTHER)
     r.providers["nvidia"].daily = 20

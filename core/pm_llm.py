@@ -124,6 +124,7 @@ def _complete(model: Model, messages: list[dict], require_json: bool, tokens: in
 
 
 async def _log(role: str, model: Model, started: float, usage=None, error: str = "") -> Optional[int]:
+    router.spent(model, (getattr(usage, "prompt_tokens", 0) or 0) + (getattr(usage, "completion_tokens", 0) or 0))
     try:
         async with transaction() as c:
             return await c.fetchval(

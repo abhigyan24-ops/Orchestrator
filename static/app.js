@@ -605,6 +605,13 @@ function draftForm(task) {
 
 // ---- Team and models ----
 
+// Requests and tokens of a day are two limits. The bar shows the one that is nearer.
+function usedToday(m) {
+    const text = `${m.used_today} of about ${m.daily}` + (m.daily_tokens ? ` requests, ${Math.round(m.tokens_today / 1000)}k of ${m.daily_tokens / 1000}k tokens` : '');
+    const share = Math.max(m.used_today / m.daily, m.daily_tokens ? m.tokens_today / m.daily_tokens : 0);
+    return [h('meter', { max: 1, value: Math.min(share, 1), 'aria-label': text }), ` ${text}`];
+}
+
 async function drawTeam() {
     const [{ roles: team }, { providers, usage }] = await Promise.all([api('/team'), api('/models')]);
     const usable = providers.filter(p => p.models.length);
@@ -622,7 +629,7 @@ async function drawTeam() {
             h('div', { class: 'scroll', tabindex: 0 }, h('table', {},
                 h('thead', {}, h('tr', {}, ['Model', 'Used today', 'Code accepted', 'State'].map(x => h('th', { scope: 'col' }, x)))),
                 h('tbody', {}, p.models.slice(0, 12).map(m => h('tr', {}, h('td', {}, m.name),
-                    h('td', {}, m.daily ? [h('meter', { max: m.daily, value: Math.min(m.used_today, m.daily), 'aria-label': `${m.used_today} of about ${m.daily}` }), ` ${m.used_today} of about ${m.daily}`] : 'No limit'),
+                    h('td', {}, m.daily ? usedToday(m) : 'No limit'),
                     h('td', {}, m.tried ? `${m.passed} of ${m.tried}` : 'Not tried yet'),
                     h('td', {}, m.rests_for ? `Rests ${m.rests_for > 90 ? plural(Math.ceil(m.rests_for / 60), 'minute') : m.rests_for + ' s'}: ${m.reason}` : 'Free')))))))),
         usage.length > 0 && [h('div', { class: 'heading' }, h('h2', {}, 'Used in the last 7 days')),
