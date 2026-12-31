@@ -9,7 +9,7 @@ import pytest
 from core import planner, pm_llm, qa_runner, sentinel, settings, swarm, task_manager
 from core.git_agent import extract_owner_repo, slugify
 from core.models import TaskStatus
-from core.qa_runner import check_default_branch, execute_test_command, verify_and_run_task_tests
+from core.qa_runner import check_default_branch, execute_test_command, inspect_test_content, verify_and_run_task_tests
 from core.edits import parse_changes, safe_path
 from core.router import Model, router
 from core.workers import Workers
@@ -64,6 +64,37 @@ def test_a_forgotten_background_program_does_not_stay(tmp_path):
     size = (tmp_path / "alive").stat().st_size
     time.sleep(0.5)
     assert code == 0 and (tmp_path / "alive").stat().st_size == size
+
+
+@pytest.mark.parametrize("test", [
+    "import { it } from 'node:test';\nimport { strictEqual, throws } from 'node:assert';\nit('adds', () => {\n  strictEqual(add(1, 2), 3);\n});",
+    "const { deepEqual: same } = require('assert/strict');\ntest('splits', () => same(split('a b'), ['a', 'b']));",
+    "import check from 'node:assert/strict';\ntest('adds', () => check.equal(add(1, 2), 3));",
+    "const assert = require('node:assert');\ntest('adds', () => assert.strictEqual(add(1, 2), 3));",
+    "test('shows the total', async ({ page }) => {\n  await expect(page.locator('#total')).toHaveText('12');\n});",
+    "test('adds', () => {\n  expect(\n    add(1, 2)\n  ).toBe(3);\n});",
+    "test('adds', t => {\n  t.is(add(1, 2), 3);\n});",
+    "import pytest\n\ndef test_nothing():\n    with pytest.raises(ValueError):\n        add(None, 1)\n",
+    "def test_mail(server):\n    send('hello')\n    server.send.assert_called_once_with('hello')\n",
+    "class T(unittest.TestCase):\n    def test_add(self):\n        self.assertTrue(add(1, 2) == 3)\n",
+    "def test_add():\n    assert True\n    assert add(1, 2) == 3\n",
+])
+def test_every_usual_way_to_check_something_counts(test):
+    assert inspect_test_content(test)[0], inspect_test_content(test)[1]
+
+
+@pytest.mark.parametrize("test,reason", [
+    ("import { strictEqual } from 'node:assert';\ntest('adds', () => {\n  add(1, 2);\n});", "no recognizable"),
+    ("test('finds', () => {\n  'a b'.match(/a/);\n  // expect(it).toBe(there)\n});", "no recognizable"),
+    ("def test_add():\n    add(1, 2)  # assert that it works\n", "no recognizable"),
+    ("import { ok } from 'node:assert';\ntest('adds', () => ok(true));", "trivially fake"),
+    ("const assert = require('assert');\ntest('adds', () => assert.equal(true, true));", "trivially fake"),
+    ("def test_a():\n    assert True\n\ndef test_b():\n    assert True\n", "trivially fake"),
+    ("class T(unittest.TestCase):\n    def test_add(self):\n        self.assertTrue(True)\n", "trivially fake"),
+])
+def test_a_test_that_checks_nothing_is_noticed(test, reason):
+    valid, why = inspect_test_content(test)
+    assert not valid and reason in why
 
 
 def test_endless_output_is_cut_in_the_middle(tmp_path):

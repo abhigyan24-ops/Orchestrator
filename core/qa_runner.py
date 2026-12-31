@@ -22,25 +22,27 @@ VISIBLE_ENV = {
     "LANG", "LC_ALL", "PROGRAMFILES", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
 }
 
-# Patterns for detecting non-trivial assertions
-ASSERTION_PATTERNS = [
-    r"\bassert\b\s*\(",
-    r"\bassert\.[a-zA-Z]+\s*\(",
+# What a test can check something with
+ASSERTIONS = [
+    r"\bassert(?:\.\w+)*\s*\(",                # JavaScript, and Python with brackets
     r"\bassert\s+[^\n;]+",
-    r"\bexpect\s*\(.+?\)\s*\.[a-zA-Z]+",
-    r"\bself\.assert[a-zA-Z]+\s*\(",
-    r"\bassertEqual\s*\(",
-    r"\bassertTrue\s*\(",
-    r"\bassertFalse\s*\(",
+    r"\bassert[A-Z_]\w*\s*\(",                 # unittest, mocks, numpy, pandas
+    r"\bpytest\.(?:raises|warns|fail)\s*\(",
+    r"\bexpect(?:\.\w+)*\s*\(",
+    r"\bt\.(?:ok|is|equals?|same|true|false|not\w*|deep\w*|strict\w*|throws\w*|rejects|like|regex|match)\s*\(",      # tape, tap, ava
+    r"\.should\b",
 ]
+# JavaScript can import the checks under names of their own: import { strictEqual } from 'node:assert'
+ASSERT_IMPORT = re.compile(r"""(?:\bimport\s+([^;'"]+?)\s+from\s*|\b(?:const|let|var)\s+([^;=]+?)\s*=\s*require\s*\(\s*)['"](?:node:)?(?:assert(?:/strict)?|chai)['"]""")
 
-# Trivial / fake assertions that don't verify real logic
-TRIVIAL_ASSERTION_PATTERNS = [
-    r"assert\s+(True|1|1\s*==\s*1)\s*$",
-    r"assert\s*\(\s*(true|True|1|1\s*==\s*1)\s*\)",
-    r"assert\s*\.\s*(ok|strictEqual|equal)\s*\(\s*(true|1)\s*,\s*(true|1)?\s*\)",
-    r"expect\s*\(\s*(true|1|'a')\s*\)\s*\.\s*(toBe|toEqual)\s*\(\s*(true|1|'a')\s*\)",
-]
+# Checks that are true whatever the code does
+FAKE_ASSERTIONS = re.compile("|".join([
+    r"\bassert\s+(?:True|1|1\s*==\s*1)\s*$",
+    r"\bassert\s*\(\s*(?:true|1|1\s*===?\s*1)\s*\)",
+    r"\bassertTrue\s*\(\s*True\s*\)",
+    r"\b(?:ok|strictEqual|equal)\s*\(\s*(?:true|1)\s*(?:,\s*(?:true|1)\s*)?\)",
+    r"\bexpect\s*\(\s*(?:true|1|'a')\s*\)\s*\.\s*(?:toBe|toEqual)\s*\(\s*(?:true|1|'a')\s*\)",
+]), re.I | re.M)
 
 
 def is_test_file(filepath: str) -> bool:
@@ -71,17 +73,13 @@ def inspect_test_content(content: str) -> Tuple[bool, str]:
     cleaned = re.sub(r"#.*", "", cleaned)
     cleaned = cleaned.strip()
 
-    # Find assertions
-    has_assertions = any(re.search(pat, cleaned) for pat in ASSERTION_PATTERNS)
-    if not has_assertions:
+    names = {n for groups in ASSERT_IMPORT.findall(cleaned) for n in re.findall(r"[\w$]+", "".join(groups))} - {"as"}
+    cleaned = ASSERT_IMPORT.sub("", cleaned)
+    imported = [rf"(?<![.\w$])(?:{'|'.join(map(re.escape, sorted(names)))})(?:\.\w+)*\s*\("] if names else []
+    total = len(re.findall("|".join(imported + ASSERTIONS), cleaned))
+    if not total:
         return False, "Test file contains no recognizable assertion statements (e.g. assert, expect, assertEqual)."
-
-    # Check for trivially fake assertions
-    trivial_matches = sum(len(re.findall(pat, cleaned, re.IGNORECASE)) for pat in TRIVIAL_ASSERTION_PATTERNS)
-    # Count total assertion-like occurrences
-    total_assertions = sum(len(re.findall(pat, cleaned)) for pat in ASSERTION_PATTERNS)
-
-    if trivial_matches >= total_assertions and total_assertions > 0:
+    if len(FAKE_ASSERTIONS.findall(cleaned)) >= total:
         return False, "Test file only contains trivially fake assertions (e.g. assert True, expect(true).toBe(true))."
 
     return True, "Valid test assertions found."
