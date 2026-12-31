@@ -110,6 +110,14 @@ def test_a_limit_or_a_crash_is_not_a_result(monkeypatch, output):
         bench.with_team(TASK)
 
 
+def test_a_stop_gives_the_whole_reason_and_the_last_steps(monkeypatch):
+    story = [["Junior developer wrote it", "a long text"], ["Waiting until a model has quota again", ""]]
+    container(monkeypatch, json.dumps({"problem": "quota", "summary": "No model could answer: " + "x" * 500 + " Limit 1000.", "story": story, "seconds": 1}))
+    with pytest.raises(bench.NotMeasured) as e:
+        bench.with_team(TASK)
+    assert str(e.value).endswith("x Limit 1000.\n- Junior developer wrote it\n- Waiting until a model has quota again")
+
+
 def test_the_image_holds_neither_secrets_nor_the_hidden_tests(monkeypatch):
     real, seen = subprocess.run, {}
 

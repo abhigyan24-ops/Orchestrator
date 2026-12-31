@@ -205,7 +205,8 @@ def with_team(task: Task) -> dict:
     except ValueError:
         raise NotMeasured(f"The container of the team stopped: {(done.stdout + done.stderr)[-600:]}")
     if answer.get("problem") == "quota":
-        raise NotMeasured(f"The free quota is used up: {answer['summary'][:300]}")
+        steps = "".join(f"\n- {message}" for message, _ in answer.get("story", [])[-4:])
+        raise NotMeasured(f"No free model could go on. {answer['summary']}{steps}")
     return answer
 
 
