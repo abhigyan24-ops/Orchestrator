@@ -180,6 +180,8 @@ Models answer with small search-and-replace blocks, or with whole new files ([co
 
 Small models often solve the task and miss the form: they answer with a diff, forget the last line of a block, put the file name in the line above, or write a README whose own code blocks end the answer too early. Such answers are understood as long as there is only one way to read them, because asking again costs quota.
 
+Every task of a plan names the tasks of the colleagues and their files. When a small model only read that other tasks exist, it did the whole request half of the time.
+
 **Long files** do not fit into the prompt of a free model, so they are cut to the parts that matter ([core/repo_map.py](../core/repo_map.py)): the beginning, the functions that match the words of the task, and the lines that an error message names. A marked line stands for each gap and says what is in it. Before a developer writes, it can ask twice for other lines, other files, or the places where a word appears.
 
 A repository can explain itself in an `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`. The developers read it with every task.

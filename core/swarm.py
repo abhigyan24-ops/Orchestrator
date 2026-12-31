@@ -24,7 +24,7 @@ from core.qa_runner import check_default_branch, is_test_file, verify_and_run_ta
 from core.repo_map import RepoMap, excerpt, share
 from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
-from core.task_manager import TaskLost, get_task, keep_claim, remember_files, update_task_status
+from core.task_manager import TaskLost, get_task, keep_claim, other_parts, remember_files, update_task_status
 from db.connection import transaction
 
 HEARTBEAT_SECONDS = 60
@@ -291,9 +291,11 @@ class Run:
         t = self.task
         parts = [f"Task: {t.title}", f"Description:\n{t.brief or t.description or t.title}"]
         if t.brief and t.description:
-            parts.append(
-                "The complete request this task belongs to. Other tasks cover the other parts, so do only this task. "
-                f"But for this part, every number and condition in the request counts, even if the description forgot it:\n{t.description}")
+            parts.append(f"The complete request this task belongs to, so that no number or condition of your part gets lost:\n{t.description}")
+            if others := await other_parts(t):
+                # Small models do the whole request when they only read that there are other tasks. With the names they leave them alone.
+                parts.append("Colleagues do the other parts of it at the same time. Leave all of this to them:\n" + "\n".join(
+                    f"- {o.title}" + (f" ({', '.join(files[:6])})" if (files := [f for f in o.files if f not in t.files]) else "") for o in others[:12]))
         if t.acceptance_criteria:
             parts.append(f"Acceptance criteria:\n{t.acceptance_criteria}")
         self.issue, self.stranger = await issues.of_task(t) or ("", "")

@@ -352,6 +352,17 @@ async def list_tasks(
             return await _execute(c)
 
 
+async def other_parts(task: Task) -> List[Task]:
+    """The tasks that the project head made from the same request."""
+    async with get_connection() as c:
+        rows = await c.fetch(
+            f"""
+            {WITH_DEPENDENCIES} WHERE project_id = $1 AND description = $2 AND plan_id IS NOT DISTINCT FROM $3
+                AND id <> $4 AND brief IS NOT NULL AND status <> 'cancelled' ORDER BY id
+            """, task.project_id, task.description, task.plan_id, task.id)
+    return [Task(**dict(r)) for r in rows]
+
+
 STATUS_TEXT = {
     "pending": "Waiting for you", "ready": "Ready", "in_progress": "In progress", "blocked": "Blocked", "done": "Done",
     "failed": "Failed", "tests_failed": "Tests failed", "stalled": "Stalled", "waiting_quota": "Waiting for quota",

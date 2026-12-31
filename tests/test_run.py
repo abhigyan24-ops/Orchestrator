@@ -313,6 +313,32 @@ async def test_a_failed_push_does_not_throw_the_work_away(bench, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_developer_knows_what_the_colleagues_do(bench):
+    request = {"description": "Add mul and describe it.", "repo_url": URL}
+    for title, status, fields in [
+        ("Describe mul", "pending", {"files": ["README.md", "app.py"], "brief": "Write about it."} | request),
+        ("Add div", "cancelled", {"brief": "Add div."} | request),
+        ("Another request", "pending", {"brief": "Add sub.", "description": "Add sub.", "repo_url": URL}),
+    ]:
+        await task_manager.update_task_status((await task_manager.add_task("p", title, "docs", **fields)).id, status)
+    bench.play([GOOD])
+    task = await bench.run(brief="Add mul(a, b).", files=["app.py"], **request)
+    assert task.status == TaskStatus.DONE, task.result_summary
+    text = bench.models.prompts["developer"][0]
+    assert "Add mul and describe it." in text and "Leave all of this to them:\n- Describe mul (README.md)\n" in text
+    assert "Add div" not in text and "Another request" not in text
+    assert text.endswith("for example ```py app.py")
+
+
+@pytest.mark.asyncio
+async def test_a_single_task_has_no_colleagues(bench):
+    bench.play([GOOD])
+    await bench.run(brief="Add mul(a, b).")
+    text = bench.models.prompts["developer"][0]
+    assert "Add mul(a, b) that multiplies." in text and "Colleagues" not in text
+
+
+@pytest.mark.asyncio
 async def test_the_reason_of_a_failure_survives_an_unusable_answer(bench, monkeypatch):
     monkeypatch.setattr(swarm, "MAX_ATTEMPTS", 3)
     bench.play([BAD, "I would multiply.", FIX])
