@@ -138,6 +138,20 @@ async def test_a_limit_per_minute_is_waited_for_and_a_long_one_is_not(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason,finished", [("stop", True), ("length", False), (None, False)])
+async def test_an_answer_says_whether_it_was_cut_off(monkeypatch, reason, finished):
+    make(STRONG, monkeypatch=monkeypatch)
+
+    def completion(**options):
+        response = answer("hello")
+        response.choices[0].finish_reason = reason
+        return response
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")).finished == finished
+
+
+@pytest.mark.asyncio
 async def test_a_refused_key_is_named_and_not_waited_for(monkeypatch):
     make(STRONG, monkeypatch=monkeypatch)
 

@@ -30,6 +30,13 @@ def test_an_edit_with_lost_indentation_still_fits(repo):
     assert (repo / "app.py").read_text().endswith("def sub(a, b):\n    if b:\n        return a - b\n    return a\n")
 
 
+def test_empty_lines_around_the_search_do_not_matter(repo):
+    run(repo, edit("app.py", "\n    return a - b\n\n", "\n    return b - a\n\n"))
+    assert (repo / "app.py").read_text() == APP.replace("a - b", "b - a")
+    run(repo, edit("app.py", "    return b - a\n", "    return b - a\n\n\ndef mul(a, b):\n    return a * b"))
+    assert (repo / "app.py").read_text() == APP.replace("a - b", "b - a") + "\n\ndef mul(a, b):\n    return a * b\n"
+
+
 def test_windows_line_ends_are_kept(tmp_path):
     (tmp_path / "app.py").write_bytes(APP.replace("\n", "\r\n").encode())
     run(tmp_path, edit("app.py", "    return a - b", "    return b - a"))
@@ -41,6 +48,7 @@ def test_windows_line_ends_are_kept(tmp_path):
     (edit("app.py", "(a, b):", "x"), "appears 2 times"),
     (edit("new.py", "x", "y"), "does not exist"),
     ("```python\nprint(1)\n```", "names its file"),
+    ("I added the function and its tests.", "no code block"),
     ("```python app.py\nprint(1)\n", "cut off"),
     ("```python new.py\nx = 1\n>>>>>>> ADD_CODES\n```", "leftover"),
     ("```python ../evil.py\nx = 1\n```", "outside"),
@@ -68,10 +76,128 @@ def test_file_names_from_other_places(repo):
     names = lambda reply: [c.path for c in parse_changes(reply)]
     assert names("**src/a.py**\n```python\nx = 1\n```") == ["src/a.py"]
     assert names("```js\n// src/a.js\nlet x\n```") == ["src/a.js"]
+    assert names("```\nsrc/a.js\n```\n```js\nlet x\n```\n```js\nlet y = a/b\n```") == ["src/a.js"]
     assert names("```bash\nnpm install\n```\n```css title=\"a/b.css\"\np {}\n```") == ["a/b.css"]
     assert names("````markdown README.md\n```\ncode\n```\n````") == ["README.md"]
     assert names("```dockerfile Dockerfile\nFROM x\n```") == ["Dockerfile"]
     assert names("<think>```python wrong.py\nx\n```</think>```python right.py\nx\n```") == ["right.py"]
+
+
+README = """# Shop
+
+Install it:
+
+```
+pip install shop
+```
+
+Then use it:
+
+```python
+from shop import Cart
+```
+
+```yaml title="shop.yml"
+debug: true
+```
+
+That is all.
+"""
+
+
+def files(reply):
+    return {c.path: c.content if c.content is not None else c.pairs for c in parse_changes(reply)}
+
+
+@pytest.mark.parametrize("reply,wanted", [
+    (f"Done.\n\n```markdown README.md\n{README}```\n\n```python app.py\nx = 1\n```\nThat should do.", {"README.md": README, "app.py": "x = 1\n"}),
+    (f"```markdown README.md\n{README}```\n", {"README.md": README}),
+    (f"````markdown README.md\n{README}````\nRun it:\n```bash\nmake\n```", {"README.md": README}),
+    (f"```python app.py\nx = 1\n```\n\nREADME.md\n```markdown\n{README}```\n", {"README.md": README, "app.py": "x = 1\n"}),
+    ("```md README.md\n# Shop\n```\nRun it:\n```bash\nmake\n```", {"README.md": "# Shop\n"}),
+    ("```md README.md\n# Shop\n```\n```\n", {"README.md": "# Shop\n"}),                                          # closed twice
+    ("```md README.md\n# Shop\n```bash\nmake\n```\n", {"README.md": "# Shop\n```bash\nmake\n```\n"}),          # closed once for both
+    ("```md README.md\n# Shop\n\n```python app.py\nx = 1\n```", {"README.md": "# Shop\n\n", "app.py": "x = 1\n"}),   # not closed at all
+    ("```md README.md\n<<<<<<< SEARCH\n```\nmake\n```\n=======\n```bash\nmake all\n```\n>>>>>>> REPLACE\n```\n```python app.py\nx = 1\n```",
+     {"README.md": [("```\nmake\n```\n", "```bash\nmake all\n```\n")], "app.py": "x = 1\n"}),
+    ('```python app.py\ndef f():\n    """Like this:\n    ```\n    f()\n    ```\n    """\n```\nRun it:\n```\npytest\n```',
+     {"app.py": 'def f():\n    """Like this:\n    ```\n    f()\n    ```\n    """\n'}),
+    ("```python app.py\nx = 1\n```bash\npytest\n```", {"app.py": "x = 1\n"}),
+    ("```python path/to/app.py\r\nx = 1\r\n```", {"app.py": "x = 1\n"}),
+])
+def test_files_that_contain_code_blocks_stay_whole(reply, wanted):
+    assert files(reply) == wanted
+
+
+SUM = "def add(a, b):\n    return sum((a, b))\n"
+
+
+@pytest.mark.parametrize("reply", [
+    # A diff with and without line numbers, a head and signs for the lines around it
+    "```python app.py\n@@\n def add(a, b):\n-    return a + b\n+    return sum((a, b))\n\\ No newline at end of file\n\n```",
+    "```diff app.py\n--- a/app.py\n+++ b/app.py\n@@ -7,2 +7,2 @@ something\n def add(a, b):\n-    return a + b\n+    return sum((a, b))\n```",
+    "```diff\n--- a/app.py\n+++ b/app.py\n@@\n-    return a + b\n+    return sum((a, b))\n```",
+    "```python app.py\n def add(a, b):\n-    return a + b\n+    return sum((a, b))\n \n```",
+    # The last marker is missing
+    "```python app.py\n<<<<<<< SEARCH\n    return a + b\n=======\n    return sum((a, b))\n```",
+    # Nothing to search for, but the lines in front of the new ones
+    "```python app.py\n<<<<<<< SEARCH\ndef add(a, b):\n    return a + b\n=======\ndef add(a, b):\n>>>>>>> REPLACE\ndef add(a, b):\n<<<<<<< SEARCH\n=======\n    return sum((a, b))\n>>>>>>> REPLACE\n```",
+])
+def test_other_ways_to_write_a_small_change(repo, reply):
+    run(repo, reply)
+    assert (repo / "app.py").read_text() == APP.replace("def add(a, b):\n    return a + b\n", SUM)
+
+
+@pytest.mark.parametrize("reply", [
+    "```python new.py\n<<<<<<< SEARCH\n=======\nx = 1\n>>>>>>> REPLACE\n```",
+    "```python new.py\n@@\n+x = 1\n```",
+    "```python new.py\n+x = 1\n```",
+])
+def test_other_ways_to_write_a_new_file(repo, reply):
+    assert run(repo, reply) == {"new.py": "x = 1\n"}
+    with pytest.raises(EditError, match="SEARCH is empty"):
+        run(repo, reply.replace("new.py", "app.py"))
+    assert (repo / "app.py").read_text() == APP
+
+
+@pytest.mark.parametrize("path,text", [
+    ("list.md", "- a\n- b\n  - c\n"),
+    ("list.yml", "- a: 1\n  b: 2\n"),
+    ("guide.md", "# Diffs\n\nThey look like this:\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```\n"),
+    ("fix.patch", "@@ -1 +1 @@\n-old\n+new\n"),
+    ("a.rb", "@@count = 0\nputs @@count\n"),
+    ("phones.txt", "+49 30 1234\n+91 80 1234\n"),
+])
+def test_a_file_that_only_looks_like_a_diff_stays_as_it_is(path, text):
+    assert files(f"```x {path}\n{text}```") == {path: text}
+
+
+@pytest.mark.parametrize("end", ["", "```python\nfrom shop import Cart", "```python\nfrom shop import Cart\n```\n\nAnd then"])
+def test_a_document_that_was_cut_off_is_noticed(end):
+    reply = f"```markdown README.md\n# Shop\n\n{end}"
+    with pytest.raises(EditError, match="cut off"):
+        parse_changes(reply)
+    # When the model ended by itself, it only forgot the last line.
+    [change] = parse_changes(reply, finished=True)
+    assert change.content == f"# Shop\n\n{end}".rstrip("\n") + "\n" + ("```\n" if end.count("```") == 1 else "")
+
+
+def test_a_closing_line_in_front_of_the_last_marker(repo):
+    (repo / "README.md").write_text("# Shop\n\nOld.\n")
+    text = "New.\n\n```python\nx = 1\n```\n"
+    for extra in ("", "```\n", "\n```\n"):
+        reply = f"```md README.md\n<<<<<<< SEARCH\nOld.\n=======\n{text}{extra}>>>>>>> REPLACE\n```"
+        assert run(repo, reply, {"README.md"})["README.md"].rstrip() == f"# Shop\n\n{text}".rstrip()
+        (repo / "README.md").write_text("# Shop\n\nOld.\n")
+    # Lines that end inside a code block of the file keep their closing line.
+    (repo / "README.md").write_text(f"# Shop\n\n{text}")
+    reply = "```md README.md\n<<<<<<< SEARCH\nx = 1\n```\n=======\nx = 2\n```\n>>>>>>> REPLACE\n```"
+    assert run(repo, reply, {"README.md"}) == {"README.md": f"# Shop\n\n{text}".replace("x = 1", "x = 2")}
+
+
+def test_an_empty_block_does_not_empty_a_file(repo):
+    assert run(repo, "```python app.py\n```\n```python pkg/__init__.py\n```\n```python b.py\nx = 1\n```") == {"pkg/__init__.py": "", "b.py": "x = 1\n"}
+    assert (repo / "app.py").read_text() == APP and (repo / "pkg/__init__.py").read_text() == ""
 
 
 def test_existing_tests_cannot_disappear(tmp_path):
@@ -157,6 +283,7 @@ def test_room_is_shared_between_files():
 
 @pytest.mark.parametrize("reply,wanted", [
     ("Let me see.\n```show\ncore/a.py\ncore/b.py 10-20\ncore/c.py: 5 - 9\nsearch apply_schema\n```", [("core/a.py", None), ("core/b.py", (10, 20)), ("core/c.py", (5, 9)), ("search apply_schema", None)]),
+    ("```show core/a.py 1-9\ncore/b.py\n```", [("core/a.py", (1, 9)), ("core/b.py", None)]),
     ("```show\n../secret\n/etc/passwd\n.git/config\n```", []),
     ("```show\na.py\n```\n```python a.py\nx = 1\n```", []),
     ("No block.", []),

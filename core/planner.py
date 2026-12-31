@@ -7,7 +7,7 @@ from typing import List, Optional
 from asyncpg import Connection
 
 from core import context_manager, pm_llm
-from core.edits import EditError, safe_path
+from core.edits import EditError, typed_path
 from core.git_agent import GitAgent
 from core.models import Task
 from core.repo_map import RepoMap
@@ -72,7 +72,7 @@ def _files(value) -> list[str]:
     paths = []
     for name in map(str.strip, _strings(value)[:30]):
         try:
-            paths.append(safe_path(name)[:200])
+            paths.append(typed_path(name)[:200])
         except EditError:
             return []
         if name.endswith("/") or "*" in name:

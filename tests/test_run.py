@@ -319,7 +319,7 @@ async def test_the_reason_of_a_failure_survives_an_unusable_answer(bench, monkey
     task = await bench.run()
     assert task.status == TaskStatus.DONE, task.result_summary
     last = bench.models.prompts["developer"][2]
-    assert "It adds instead of multiplying." in last and "No code block names its file" in last
+    assert "It adds instead of multiplying." in last and "The answer has no code block" in last
 
 
 # ---- What a person wants to be different ----

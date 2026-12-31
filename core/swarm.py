@@ -333,6 +333,11 @@ class Run:
             text += f"\n\nA colleague tried before you, but the answer could not be used: {self.slip}\nDo not make the same mistake."
         return text
 
+    def reminder(self) -> str:
+        """The end of the prompt. Small models forget to name the file, or copy the path of the example in their instructions."""
+        name = next(iter([*self.task.files, *self.files]), "")
+        return f"\n\nStart the block of every file you change with its name, for example ```{name.rsplit('.', 1)[-1]} {name}" if name else ""
+
     def room(self, *others: str) -> int:
         """Characters left for files, next to everything else that a writer reads."""
         return max(4000, self.budget - sum(map(len, (self.text, self.hints, self.outline, self.note, *others))) - 3000)
@@ -559,7 +564,7 @@ async def _write(run: Run) -> bool:
 
     changes = []
     try:
-        changes = answer.changes() if answer else parse_changes(reply.text)
+        changes = answer.changes() if answer else parse_changes(reply.text, reply.finished)
         if answer:
             run.shown, run.partly = {c.path for c in changes}, set()   # the tool had the whole repository in front of it
         for path in (c.path for c in changes):
@@ -567,7 +572,8 @@ async def _write(run: Run) -> bool:
         code = [c.path for c in changes if not c.path.lower().endswith(DOCUMENTS)]
         if run.specialist == "docs" and code:
             raise EditError(f"This task is about documentation only. Do not change {', '.join(code)}.")
-        run.after |= apply_changes(folder, changes, run.shown, run.before, run.partly)
+        written = apply_changes(folder, changes, run.shown, run.before, run.partly)
+        run.after |= written
     except ValueError as e:
         run.slip = str(e)
         # Show the files it wanted to change, so the next attempt does not have to guess what is in them.
@@ -579,7 +585,7 @@ async def _write(run: Run) -> bool:
     run.files = list(dict.fromkeys([*(p for p, text in run.after.items() if text is not None), *run.files]))
     diff = make_diff(run.before, run.after)
     await remember_files(task.id, run.claim, run.after)
-    await run.step("code", f"{who} changed {len(changes)} file{'s' if len(changes) != 1 else ''}", diff)
+    await run.step("code", f"{who} changed {len(written)} file{'s' if len(written) != 1 else ''}", diff)
     await update_task_status(task.id, TaskStatus.IN_PROGRESS, worker_provider=writer.model.id, claim=run.claim)
     if run.specialist != "docs" and not any(is_test_file(p) for p in run.after):
         await _add_tests(run, diff, writer.model.family)
@@ -607,7 +613,7 @@ async def _ask_developer(run: Run, role: str, junior: bool) -> Reply:
         may_look = look < MAX_LOOKS and bool(run.partly or set(run.repo.texts) - run.shown)
         reply = await call_llm([
             {"role": "system", "content": "\n\n".join(filter(None, (WORKER_PROMPT, team.ROLES[role].advice, may_look and LOOK_PROMPT)))},
-            {"role": "user", "content": f"{run.text}{run.hints}\n\nRepository outline:\n{run.outline}\n\nFiles:\n{files}{found}{run.note}{problem}"},
+            {"role": "user", "content": f"{run.text}{run.hints}\n\nRepository outline:\n{run.outline}\n\nFiles:\n{files}{found}{run.note}{problem}{run.reminder()}"},
         ], role=role, light=junior, last=tuple(run.tried))
         wanted = parse_looks(reply.text) if may_look else []
         if not wanted:
@@ -703,7 +709,7 @@ async def _add_tests(run: Run, diff: str, writer_family: str) -> None:
             {"role": "system", "content": f"{WORKER_PROMPT}\n\n{team.ROLES['tester'].advice}"},
             {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\nFiles:\n{run.show_files(run.room(diff[:20_000]), run.text)}"},
         ], role="tester", avoid_family=writer_family)
-        changes = [c for c in parse_changes(reply.text) if is_test_file(c.path) and not c.delete]
+        changes = [c for c in parse_changes(reply.text, reply.finished) if is_test_file(c.path) and not c.delete]
         if not changes:
             raise ValueError("The answer contains no test file.")
         for change in changes:

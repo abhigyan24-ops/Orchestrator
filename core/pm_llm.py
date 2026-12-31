@@ -50,6 +50,7 @@ class Reply:
     text: str
     model: Model
     call_id: Optional[int] = None
+    finished: bool = False       # the model ended by itself. False when the answer was cut off, or when nobody knows
 
 
 def estimate_tokens(messages: list[dict]) -> int:
@@ -145,7 +146,9 @@ async def _ask(model: Model, messages: list[dict], role: str, require_json: bool
         print(f"LLM: {model.id} failed ({status or type(e).__name__}).")
         raise _Failed(f"{model.id}: {message[:200]}", status in (0, 429) or status >= 500)
     router.succeeded(model)
-    return Reply(text, model, await _log(role, model, started, getattr(response, "usage", None)))
+    # LiteLLM says "stop" for every answer of Ollama, also for one that was cut off.
+    finished = getattr(response.choices[0], "finish_reason", "") == "stop" and model.provider != "ollama"
+    return Reply(text, model, await _log(role, model, started, getattr(response, "usage", None)), finished)
 
 
 def _forget(call: asyncio.Task) -> None:
