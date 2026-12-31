@@ -171,6 +171,38 @@ async def test_a_proof_that_demands_what_the_task_does_not_say_is_refuted(bench,
     assert "demands something that the task does not say" in bench.models.prompts["reviewer"][1]
 
 
+NOTHING = json.dumps({"checks": []})
+
+
+def checks_of(body):
+    return f"```python tests/test_examiner.py\nfrom app import mul\n\n\n{body}\n```"
+
+
+async def test_a_crash_counts_whatever_the_arbiter_says(exam, monkeypatch):
+    """`parse_size("512")` broke, a weak arbiter waved all six failed checks away, and the change was merged."""
+    code = "def test_product():\n    assert mul(2, 3) == 6"
+    played(monkeypatch, checks_of(code), NOTHING)
+    exam.play([change("a.times(b)").rpartition("```python tests")[0], GOOD.rpartition("```python tests")[0].replace("    return a + b\n=======\n    return a + b\n\n\ndef mul(a, b):\n", "    return a.times(b)\n=======\n")],
+              [YES], tester=["I have no idea."] * 2)
+    task = await exam.run()
+    assert "AttributeError" in exam.models.prompts["developer"][1] and "nobody wants" in exam.models.prompts["developer"][1]
+    assert task.status == TaskStatus.DONE, task.result_summary
+
+
+async def test_most_checks_fail_so_a_person_decides(exam, monkeypatch):
+    code = "\n\n\n".join(f"def test_{n}():\n    assert mul(2, 3) == {n}" for n in (6, 7, 8))
+    played(monkeypatch, checks_of(code), NOTHING)
+    exam.play([GOOD], [YES])
+    task = await exam.run()
+    assert task.status == TaskStatus.PENDING and "most of the independent checks fail" in task.result_summary
+
+
+async def test_nothing_is_merged_that_nothing_tested(bench):
+    bench.play([GOOD.rpartition("```python tests")[0]], [YES], tester=["I have no idea."])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING and "nothing tests what it does" in task.result_summary
+
+
 async def no_checks(run):
     return ""
 

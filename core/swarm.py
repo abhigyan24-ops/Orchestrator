@@ -34,6 +34,9 @@ MAX_SLIPS = 2                # answers that could not be used and do not count a
 TASK_MINUTES = int(os.environ.get("SWARM_TASK_TIMEOUT_MINUTES", "45"))
 CONTEXT_CHARS = int(os.environ.get("SWARM_CONTEXT_CHARS", "90000"))
 EXAMINER = os.environ.get("SWARM_EXAMINER", "1") == "1"      # see core/examiner.py
+# Errors that no task demands. Code that ends in one of them broke, even when the check that found it asks for too much.
+CRASH = re.compile(r"\b(?:TypeError|AttributeError|NameError|UnboundLocalError|IndexError|KeyError|RecursionError|ReferenceError)\b: .{3,200}|"
+                   r"\b(?:too many|not enough) values to unpack.{0,60}")
 NOT_LOADED = "(the file with the checks could not run)"
 MAX_LOOKS = 2                    # how often a developer may ask to see more before it has to write
 MAX_WAITS = 5                    # how often a finished change waits for a reviewer with free quota before a person decides
@@ -744,6 +747,7 @@ async def _examine(run: Run) -> str:
         return ""
     passed, output, failed = await _try(run, language, code)
     failed = [] if passed else [f for f in failed or [NOT_LOADED] if f not in run.checks["wrong"]]
+    run.checks |= {"passed": passed or not failed, "doubt": False}
     if not failed:
         await run.step("tests", "Independent checks passed", code)
         return ""
@@ -752,7 +756,15 @@ async def _examine(run: Run) -> str:
     if right is None:
         await run.step("tests", "Independent checks: nobody could decide about those that failed", f"{', '.join(failed)}\n\n{output[-3000:]}\n\n{code}")
         return ""
+    crash = CRASH.search(output) if NOT_LOADED not in failed else None
+    if not right and crash and not run.checks.get("crash"):
+        run.checks["crash"] = crash[0]                  # once. When it stays, the person who looks at it learns about it
+        await run.step("tests", "Independent checks: the change breaks with an error", f"{crash[0]}\n\n{output[-3000:]}\n\n{code}")
+        return (f"Colleagues who know only the task tried the change, and it ends with an error that nobody wants: {crash[0]}\n\nThe checks, which may ask for "
+                f"too much in other places:\n{code}\n\nTheir output:\n{output[-min(3000, run.budget // 6):]}\n\nFind out why it breaks and correct the code. Do not add this file.")
     run.checks["wrong"] += [f for f in failed if f not in right]
+    well = re.search(r"\b(\d+) passed\b|^# pass (\d+)", output, re.M)
+    run.checks["doubt"] = not right and len(failed) > max(1, int((well[1] or well[2]) if well else 0))
     if not right:
         await run.step("tests", "Independent checks: what failed is not demanded by the task", f"{', '.join(failed)}\n\n{output[-3000:]}\n\n{code}")
         return ""
@@ -860,6 +872,10 @@ async def _add_tests(run: Run, diff: str, writer_family: str) -> None:
 async def _deliver(run: Run, approved: Optional[bool], review: str, output: str) -> bool:
     """Bring a good version to GitHub, then merge it or ask a person. False when that shows something the team can still repair."""
     more, ask = run.attempt < MAX_ATTEMPTS, run.human_reasons()
+    if run.checks.get("doubt"):
+        ask.append("most of the independent checks fail, although a colleague thinks that the checks are wrong")
+    elif not run.checks.get("passed") and examiner.language_of(p for p, text in run.after.items() if text is not None) and not any(is_test_file(p) for p in run.after):
+        ask.append("nothing tests what it does")
     if approved is None:
         ask.append(f"no second model reviewed it ({review})")
     if not await settings.get("auto_merge"):

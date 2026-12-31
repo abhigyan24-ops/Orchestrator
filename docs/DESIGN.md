@@ -91,7 +91,7 @@ claim the task ─ clone ─ check that the branch is healthy
 
 There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to a different model first. After that the task stops and shows what went wrong.
 
-**The examiner.** The writer's own tests share the writer's mistakes, and a reviewer who reads wrong code tends to believe it. So a model that sees only the task and the project as it was before writes a few small checks ([core/examiner.py](../core/examiner.py)). Such checks can be wrong as well, mostly in their expected value. A failed one counts only when an arbiter, which does not see the change either, names the sentence of the task that demands it, and that sentence has to be in the task word for word. The checks are written once, run again after every repair, and do not become part of the change. `SWARM_EXAMINER=0` turns this off.
+**The examiner.** The writer's own tests share the writer's mistakes, and a reviewer who reads wrong code tends to believe it. So a model that sees only the task and the project as it was before writes a few small checks ([core/examiner.py](../core/examiner.py)). Such checks can be wrong as well, mostly in their expected value. A failed one counts only when an arbiter, which does not see the change either, names the sentence of the task that demands it, and that sentence has to be in the task word for word. Only an error like `AttributeError` counts without the arbiter, because no task demands one. The checks are written once, run again after every repair, and do not become part of the change. `SWARM_EXAMINER=0` turns this off.
 
 **The writer's own tests are no judge.** When only new tests of the change fail, the arbiter compares them with the task first. If the task has no sentence that demands what they expect, the bug fixer is told to correct the tests. Otherwise correct code would be bent until it fits a wrong test.
 
@@ -104,6 +104,8 @@ There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to 
 A person decides in these cases, even if everything passed:
 
 - automatic merging is switched off
+- nothing tests what the change does: it has no test, and no independent check passed
+- most of the independent checks fail, although the arbiter thinks that the checks are wrong
 - no second model family was available for the review, also after waiting for one
 - the change deletes a test file or touches `.github`
 - the change is too long for the reviewer to see all of it
