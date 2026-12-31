@@ -4,7 +4,7 @@ A software team made of free language models. You talk a feature over with a pro
 
 It is also an [MCP](https://modelcontextprotocol.io/) server. Cursor, Claude Code, Antigravity, Kiro and other tools can take tasks from the same board and share the project notes.
 
-It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) database. How it works inside, and why: **[docs/DESIGN.md](docs/DESIGN.md)**.
+It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) database. How it works inside, and why: **[docs/DESIGN.md](docs/DESIGN.md)**. What it took from published research, and what not: [docs/RESEARCH.md](docs/RESEARCH.md).
 
 **[Watch a recorded job](https://abhigyan24-ops.github.io/Orchestrator/)**: two tasks from the first message to the merge, with two unusable answers on the way. Nothing to install and no sign-in.
 
