@@ -160,8 +160,15 @@ def test_other_ways_to_write_a_new_file(repo, reply):
     assert (repo / "app.py").read_text() == APP
 
 
+@pytest.mark.parametrize("text", ["Then run it:\n", "\nThen run it:\n\n", "\nThe tests run like this.\n\n", "Then run it:\n\n"])
+@pytest.mark.parametrize("end", ["Text.\n", "Text.\n\n", "```sh\nnpm install\n```\n"])
+def test_what_follows_a_document_stays_outside(text, end):
+    assert files(f"```markdown README.md\n# Title\n\n{end}```\n{text}```\nnpm start\n```") == {"README.md": f"# Title\n\n{end}"}
+
+
 @pytest.mark.parametrize("path,text", [
     ("list.md", "- a\n- b\n  - c\n"),
+    ("plus.md", "+ a\n+ b\n  + c\n"),
     ("list.yml", "- a: 1\n  b: 2\n"),
     ("guide.md", "# Diffs\n\nThey look like this:\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```\n"),
     ("fix.patch", "@@ -1 +1 @@\n-old\n+new\n"),
@@ -284,6 +291,8 @@ def test_room_is_shared_between_files():
 @pytest.mark.parametrize("reply,wanted", [
     ("Let me see.\n```show\ncore/a.py\ncore/b.py 10-20\ncore/c.py: 5 - 9\nsearch apply_schema\n```", [("core/a.py", None), ("core/b.py", (10, 20)), ("core/c.py", (5, 9)), ("search apply_schema", None)]),
     ("```show core/a.py 1-9\ncore/b.py\n```", [("core/a.py", (1, 9)), ("core/b.py", None)]),
+    ("show\ncore/a.py 1-9\nsearch total", [("core/a.py", (1, 9)), ("search total", None)]),
+    ("I show\nyou.py", []),
     ("```show\n../secret\n/etc/passwd\n.git/config\n```", []),
     ("```show\na.py\n```\n```python a.py\nx = 1\n```", []),
     ("No block.", []),

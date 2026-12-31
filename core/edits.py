@@ -119,6 +119,12 @@ def _name_of_block(lines: list[str], start: Fence) -> str:
     return path
 
 
+def _looks_open(lines: list[str], at: int) -> int:
+    """How much a line of bare backticks looks like the beginning of a block: text that announces one, or an empty line, and then its content."""
+    before = next((line for line in reversed(lines[:at]) if line.strip()), "")
+    return (2 if before.rstrip().endswith(":") else 1 if not lines[at - 1].strip() else -1) + (1 if "".join(lines[at + 1:at + 2]).strip() else -1)
+
+
 def _end_of_block(lines: list[str], start: Fence, later: list[Fence], document: bool) -> Optional[int]:
     """The line behind the last one of a block, or None when it is never closed.
 
@@ -139,8 +145,9 @@ def _end_of_block(lines: list[str], start: Fence, later: list[Fence], document: 
             inside = True
         elif inside:
             inside = False
-        elif (f.inner or document) and following[:1] == [False] and any(line.strip() for line in lines[f.line + 1:later[n + 1].line]):
-            inside = True                # another closing line follows, so this one opens a block without a language
+        elif (f.inner or document) and following[:1] == [False] and any(line.strip() for line in lines[f.line + 1:later[n + 1].line]) \
+                and _looks_open(lines, f.line) >= _looks_open(lines, later[n + 1].line):
+            inside = True                # another line of bare backticks follows, so this one opens a block without a language
         else:
             return f.line
     if not document:
@@ -195,6 +202,8 @@ def _pairs_in(header: str, path: str, body: str) -> list[tuple[str, str]]:
     signs = {line[0] for line in lines[start:] if line}
     called = lines[start:] and lines[start].startswith("@@") or header.lower().startswith(("diff", "patch"))
     looks = signs in ({"+"}, {" ", "+"}, {" ", "+", "-"}) and not path.lower().endswith((".txt", ".csv", ".tsv"))      # +49 30 ...
+    if DOCUMENT.search(path) and not any(re.match(r"\+(?! )| \S", line) for line in lines[start:]):
+        looks = False            # a list with + as its bullet
     if not (looks or called and signs & {"+", "-"}):
         return []
     hunk: list[str] = []
@@ -253,6 +262,8 @@ search name_of_something
 def parse_looks(reply: str) -> list[tuple[str, Optional[tuple[int, int]]]]:
     """What a model wants to see before it writes anything: (path, lines) or ("search word", None). Empty when the answer has changes."""
     wanted = []
+    if bare := re.fullmatch(r"(?:<think>.*</think>)?\s*show\s*\n([^`]+)", reply, re.DOTALL):
+        reply = f"```show\n{bare[1]}\n```"        # some forget the backticks when the answer is nothing else
     for header, _, body, closed in _blocks(reply):
         if header.lower().split()[:1] != ["show"] or not closed:
             return []
