@@ -468,7 +468,7 @@ async def execute_task_with_swarm(task_id: int, claim: str) -> None:
         raise
     except NoModelAvailable as e:
         if e.temporary:
-            router.waiting[task_id] = (e.tokens, e.avoid_family)
+            router.waiting[task_id] = e.request
         status = TaskStatus.WAITING_QUOTA if e.temporary else TaskStatus.FAILED
         await _set_quietly(task_id, claim, status, str(e), "Waiting until a model has quota again" if e.temporary else "")
     except Unreachable as e:

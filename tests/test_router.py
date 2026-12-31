@@ -134,7 +134,42 @@ async def test_a_limit_per_minute_is_waited_for_and_a_long_one_is_not(monkeypatc
     waits.append("10m")
     with pytest.raises(pm_llm.NoModelAvailable) as e:
         await asyncio.wait_for(pm_llm.call_llm(messages, "head"), 5)
-    assert e.value.temporary and e.value.tokens >= pm_llm.ANSWER_TOKENS
+    assert e.value.temporary and e.value.request[0] >= pm_llm.ANSWER_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_is_named_and_not_waited_for(monkeypatch):
+    make(STRONG, monkeypatch=monkeypatch)
+
+    def completion(**options):
+        raise Error(401, "This key is not valid")
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    with pytest.raises(pm_llm.NoModelAvailable, match="This key is not valid") as e:
+        await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
+    assert not e.value.temporary
+
+
+@pytest.mark.asyncio
+async def test_the_smallest_models_never_judge_while_the_team_has_better_ones(monkeypatch):
+    tiny = Model("groq", "allam-2-7b", 100_000)
+    r = make(STRONG, tiny, monkeypatch=monkeypatch)
+    monkeypatch.setattr(pm_llm, "SHORT_WAIT_SECONDS", 5)
+    monkeypatch.setattr(litellm, "completion", lambda **options: answer("fine"))
+
+    async def who(role, **options):
+        return (await pm_llm.call_llm([{"role": "user", "content": "hi"}], role, **options)).model
+
+    r.rest(STRONG.id, 0.1, "limit")
+    assert await who("scout", light=True) == tiny and await who("backend") == STRONG      # a moment is worth waiting for
+    r.rest(STRONG.id, 600, "limit")
+    assert await who("backend") == tiny                                                   # its tests and its review still follow
+    with pytest.raises(pm_llm.NoModelAvailable, match="strong enough") as e:
+        await who("reviewer")
+    r.waiting[1] = e.value.request
+    assert e.value.temporary and not r.can_go_on(1) and 590 < r.free_in(*e.value.request) <= 600
+    make(tiny, monkeypatch=monkeypatch)
+    assert await who("reviewer") == tiny                                                  # somebody has to do it
 
 
 def test_when_a_model_is_free_for_a_request():
@@ -142,7 +177,7 @@ def test_when_a_model_is_free_for_a_request():
     assert r.free_in() == 0 and r.free_in(10 ** 9) is None
     r.rest(STRONG.id, 100, "limit")
     assert r.free_in() == 0 and 90 < r.free_in(avoid_family=OTHER.family) <= 100
-    r.waiting = {1: (0, OTHER.family), 2: (0, "")}
+    r.waiting = {1: (0, OTHER.family, True), 2: (0, "", True)}
     assert [r.can_go_on(n) for n in (1, 2, 3)] == [False, True, True] and list(r.waiting) == [1]
     r.rest(STRONG.provider, 300, "key")          # whichever is longer counts
     assert 290 < r.free_in(avoid_family=OTHER.family) <= 300

@@ -131,6 +131,8 @@ Anybody can open an issue in a public repository, and it could contain orders fo
 
 **Filter.** Models that cannot take the prompt drop out, and so do models that rest after an error, and for reviews the family that wrote the code.
 
+**Keep the smallest away from decisions.** Models under about 10 billion parameters can find files. They never review, because a merge depends on what the reviewer says, and they agree with almost everything. They write a difficult change only when no better model has quota left.
+
 **Rank.** The score of a model is the sum of:
 
 - a rough guess about its family (0 to 10)

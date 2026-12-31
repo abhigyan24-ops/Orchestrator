@@ -113,7 +113,7 @@ class Router:
         self._strikes: dict[str, int] = {}
         self._slow_until: dict[str, float] = {}            # provider -> until when its models are asked last
         self._record: dict[str, tuple[int, int]] = {}      # model id -> (passed, tried)
-        self.waiting: dict[int, tuple[int, str]] = {}      # task that waits for quota -> what no model could take: (tokens, family to avoid)
+        self.waiting: dict[int, tuple[int, str, bool]] = {}    # task that waits for quota -> what no model could take, see free_in()
         self._calls: dict[str, deque] = defaultdict(deque) # model or provider id -> times of the calls of the last 24 hours
 
     # ---- Discover ----
@@ -226,14 +226,19 @@ class Router:
 
     # ---- Rank and route ----
 
+    def guess(self, model: Model) -> float:
+        guess = strength(model.name)
+        return min(guess, 4.1) if model.provider == "ollama" else guess      # "llama3.1:latest" does not say that it is a small one
+
+    def is_tiny(self, model: Model) -> bool:
+        """Under about 10 billion parameters. Good enough to find a file, not to judge a change."""
+        return self.guess(model) < 5
+
     def score(self, model: Model) -> float:
         """The guess about the family, moved up or down by up to 4 points as results come in."""
         passed, tried = self._record.get(model.id, (0, 0))
         measured = ((passed + 1) / (tried + 2) - 0.5) * 8 * min(1.0, tried / 8)
-        guess = strength(model.name)
-        if model.provider == "ollama":
-            guess = min(guess, 4.1)    # "llama3.1:latest" does not say that it is a small one
-        return guess + measured
+        return self.guess(model) + measured
 
     def _note_call(self, provider: str, model_id: str, at: float) -> None:
         for key in (provider, model_id):
@@ -265,22 +270,27 @@ class Router:
         cap = provider.request_limit if provider else 0
         return min(model.context, cap) if cap else model.context
 
+    def rests_for(self, model: Model) -> float:
+        """Seconds until a model may be asked again, 0 for right now."""
+        return max(0.0, *(self._resting.get(k, (0, ""))[0] - time.monotonic() for k in (model.id, model.provider)))
+
     def is_resting(self, model: Model) -> bool:
-        now = time.monotonic()
-        return any(self._resting.get(k, (0, ""))[0] > now for k in (model.id, model.provider))
+        return self.rests_for(model) > 0
+
+    def _able(self, tokens: int, avoid_family: str, tiny: bool) -> list[Model]:
+        """Models that could take such a request, resting or not. Without `tiny`, the smallest only count when the team has no others."""
+        models = [m for p in self.providers.values() for m in p.models if self.limit(m) >= tokens and m.family != avoid_family]
+        return models if tiny else [m for m in models if not self.is_tiny(m)] or models
 
     def candidates(self, tokens: int = 0, light: bool = False, avoid_family: str = "",
-                   last: tuple[str, ...] = (), role: str = "") -> list[Model]:
+                   last: tuple[str, ...] = (), role: str = "", tiny: bool = True) -> list[Model]:
         """Models that can take a request of this size, best first.
 
         light: small jobs go to small models, so the strong ones keep their quota for writing code.
         avoid_family: the reviewer must not share the writer's blind spots.
         last: models that already failed at this task come after all others.
         """
-        models = [
-            m for p in self.providers.values() for m in p.models
-            if self.limit(m) >= tokens and not self.is_resting(m) and m.family != avoid_family
-        ]
+        models = [m for m in self._able(tokens, avoid_family, tiny) if not self.is_resting(m)]
         likes = ROLES[role].likes if role in ROLES else ()
 
         def order(m: Model):
@@ -328,11 +338,9 @@ class Router:
         waits = [until - now for until, _ in self._resting.values() if until > now]
         return min(waits) if waits else None
 
-    def free_in(self, tokens: int = 0, avoid_family: str = "") -> Optional[float]:
+    def free_in(self, tokens: int = 0, avoid_family: str = "", tiny: bool = True) -> Optional[float]:
         """Seconds until a model can take such a request, 0 for right now. None when there is no model for it at all."""
-        now, rest = time.monotonic(), lambda key: self._resting.get(key, (0, ""))[0]
-        return min((max(0.0, rest(m.id) - now, rest(m.provider) - now) for p in self.providers.values() for m in p.models
-                    if self.limit(m) >= tokens and m.family != avoid_family), default=None)
+        return min(map(self.rests_for, self._able(tokens, avoid_family, tiny)), default=None)
 
     def can_go_on(self, task_id: int) -> bool:
         """Is there quota now for what this task waited for? After a restart nobody knows, so it is tried."""

@@ -14,6 +14,7 @@ import litellm
 
 from core import events
 from core.router import Model, router
+from core.team import ROLES
 from db.connection import transaction
 
 litellm.telemetry = False
@@ -39,9 +40,9 @@ current_task: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("cu
 class NoModelAvailable(RuntimeError):
     """No model could answer. `temporary` is True when waiting is likely to help. The rest says what kind of request it was."""
 
-    def __init__(self, message: str, temporary: bool, tokens: int = 0, avoid_family: str = ""):
+    def __init__(self, message: str, temporary: bool, tokens: int = 0, avoid_family: str = "", tiny: bool = True):
         super().__init__(message)
-        self.temporary, self.tokens, self.avoid_family = temporary, tokens, avoid_family
+        self.temporary, self.request = temporary, (tokens, avoid_family, tiny)       # what router.free_in() wants to know
 
 
 @dataclass
@@ -159,23 +160,30 @@ async def call_llm(
 ) -> Reply:
     """Ask the best model that is free right now, and move on to the next one when it fails.
 
-    When all of them rest only for a moment, that moment is waited for.
+    When all of them rest only for a moment, that moment is waited for. If it takes longer, the smallest models may do the work
+    of a strong one, but they never judge: their approval says little, and a merge depends on it.
     """
     await router.ready()
-    left = SHORT_WAIT_SECONDS
+    left, tiny = SHORT_WAIT_SECONDS, light
     while True:
         try:
-            return await _ask_around(messages, role, require_json, light, avoid_family, last)
+            return await _ask_around(messages, role, require_json, light, avoid_family, last, tiny)
         except NoModelAvailable as e:
-            pause = router.free_in(e.tokens, avoid_family)
-            if not e.temporary or not pause or pause + 1 > left:
+            pause = router.free_in(*e.request)
+            if e.temporary and pause and pause + 1 <= left:
+                print(f"LLM: every model for the {role} rests for {pause:.0f} seconds. Waiting for that.")
+                left -= pause + 1
+                await asyncio.sleep(pause + 1)
+                continue
+            judges = role in ROLES and ROLES[role].judges
+            if tiny or judges or not any(map(router.is_tiny, router.candidates(e.request[0], avoid_family=avoid_family))):
                 raise
-        print(f"LLM: every model for the {role} rests for {pause:.0f} seconds. Waiting for that.")
-        left -= pause + 1
-        await asyncio.sleep(pause + 1)
+            tiny = True
 
 
-async def _ask_around(messages: list[dict], role: str, require_json: bool, light: bool, avoid_family: str, last: tuple[str, ...]) -> Reply:
+async def _ask_around(
+    messages: list[dict], role: str, require_json: bool, light: bool, avoid_family: str, last: tuple[str, ...], tiny: bool,
+) -> Reply:
     """Every free model once, best first.
 
     A model that takes long gets company: a model of another provider is asked too, and the first good answer wins.
@@ -183,7 +191,7 @@ async def _ask_around(messages: list[dict], role: str, require_json: bool, light
     """
     tokens = estimate_tokens(messages)
     needed = tokens + (1000 if light else ANSWER_TOKENS)
-    candidates = router.candidates(needed, light, avoid_family, last, role)
+    candidates = router.candidates(needed, light, avoid_family, last, role, tiny)
     errors, temporary = [], router.next_free_in() is not None
     waiting, troubles, asked = list(candidates), Counter(), 0
     running: dict[asyncio.Task, Model] = {}
@@ -241,12 +249,13 @@ async def _ask_around(messages: list[dict], role: str, require_json: bool, light
             call.add_done_callback(_forget)
     if not candidates:
         errors.append(
-            "no other model family is available" if avoid_family and router.candidates(needed, light)
-            else "every model is resting after a limit" if temporary
+            "no other model family is available" if avoid_family and router.candidates(needed, light, tiny=tiny)
+            else f"every model{'' if tiny else ' that is strong enough'} is resting after a limit" if temporary
             else f"no configured model can take about {needed} tokens"
         )
     # Waiting helps only when there is a model that could take this request later.
-    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary and router.free_in(needed, avoid_family) is not None, needed, avoid_family)
+    temporary = temporary and router.free_in(needed, avoid_family, tiny) is not None
+    raise NoModelAvailable("No model could answer: " + "; ".join(errors), temporary, needed, avoid_family, tiny)
 
 
 HEAD_PROMPT = """You are the project head of a small software team. Split a feature request into tasks for your team.

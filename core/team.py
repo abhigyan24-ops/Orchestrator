@@ -13,6 +13,7 @@ class Role:
     job: str
     likes: tuple[str, ...]        # model families, see router.family()
     light: bool = False           # done by small models, to save the strong ones
+    judges: bool = False          # a merge depends on its approval, so the smallest models never do it while the team has better ones
     advice: str = ""              # added to a developer's instructions
 
 
@@ -40,8 +41,8 @@ ROLES: dict[str, Role] = {
     "tester": Role("Test engineer", "Writes the tests when a developer delivered none", ("gpt", "mistral", "qwen"), advice=(
         "You are the test engineer. A colleague changed the code but wrote no tests. Write tests only and do not touch other files. "
         "Test the behaviour the task asks for, including one edge case and one failure case.")),
-    "reviewer": Role("Code reviewer", "Compares the change with the task before it is merged", ("nemotron", "gpt", "gemini")),
-    "security": Role("Security reviewer", "Takes a second look at logins, keys, payments and queries", ("kimi", "deepseek", "gemini")),
+    "reviewer": Role("Code reviewer", "Compares the change with the task before it is merged", ("nemotron", "gpt", "gemini"), judges=True),
+    "security": Role("Security reviewer", "Takes a second look at logins, keys, payments and queries", ("kimi", "deepseek", "gemini"), judges=True),
     "analyst": Role("Bug analyst", "Finds the cause when tests fail", ("deepseek", "nemotron", "step")),
     "fixer": Role("Bug fixer", "Repairs the change, following the analysis", ("kimi", "glm", "qwen"), advice=(
         "You are the bug fixer. A colleague's change has a problem, and an analyst looked into it. Fix the cause with the "
