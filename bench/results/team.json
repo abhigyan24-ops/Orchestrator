@@ -1,0 +1,102 @@
+{
+ "label": "The whole team",
+ "kind": "team",
+ "model": "Groq",
+ "version": "67083f4",
+ "results": {
+  "01-slug": {
+   "solved": false,
+   "seconds": 18.2,
+   "why": "Failed: test_cut_between_words",
+   "merged": true
+  },
+  "02-cart": {
+   "solved": true,
+   "seconds": 6.7,
+   "why": "",
+   "merged": true
+  },
+  "03-duration": {
+   "solved": true,
+   "seconds": 5.9,
+   "why": "",
+   "merged": true
+  },
+  "04-pages": {
+   "solved": true,
+   "seconds": 3.4,
+   "why": "",
+   "merged": true
+  },
+  "05-ranking": {
+   "solved": false,
+   "seconds": 13.2,
+   "why": "The tests could not run with this answer.",
+   "merged": true
+  },
+  "06-report": {
+   "solved": true,
+   "seconds": 18.5,
+   "why": "",
+   "merged": true
+  },
+  "07-cache": {
+   "solved": true,
+   "seconds": 5.2,
+   "why": "",
+   "merged": true
+  },
+  "08-retry": {
+   "solved": true,
+   "seconds": 21.1,
+   "why": "",
+   "merged": true
+  },
+  "09-events": {
+   "solved": false,
+   "seconds": 24.1,
+   "why": "Failed: added during an event",
+   "merged": true
+  },
+  "10-split": {
+   "solved": true,
+   "seconds": 11.5,
+   "why": "",
+   "merged": true
+  },
+  "11-slots": {
+   "solved": true,
+   "seconds": 6.9,
+   "why": "",
+   "merged": true
+  },
+  "12-stock": {
+   "solved": true,
+   "seconds": 29.5,
+   "why": "",
+   "merged": true
+  },
+  "13-formula": {
+   "solved": false,
+   "seconds": 605.1,
+   "why": "The team stopped and asked for a person."
+  },
+  "14-router": {
+   "solved": false,
+   "seconds": 69.1,
+   "why": "The team stopped and asked for a person."
+  },
+  "15-undo": {
+   "solved": false,
+   "seconds": 25.5,
+   "why": "Failed: test_inner_rollback, test_none_is_a_value, test_changes, test_shell_words",
+   "merged": false
+  },
+  "16-pipeline": {
+   "solved": false,
+   "seconds": 194.5,
+   "why": "The team stopped and asked for a person."
+  }
+ },
+ "measured": "2027-01-01"
+}

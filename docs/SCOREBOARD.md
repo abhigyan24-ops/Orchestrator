@@ -54,6 +54,8 @@ Is a team of free models better than one free model? `team` gives each task to t
 
 One task takes several requests, so the 16 tasks can need more than one day of free quota. The same command goes on where it stopped.
 
+The first measurement, on 1 January 2027 with the free models of Groq alone, gave 9 of 16. One of these models answering once, gpt-oss-120b, solved 11. So with these models the team did not pay off yet. The measurement had to be continued in several sittings, and 07-cache was started twice, because the program that measures gave up when a model returned an empty answer. That has been corrected, and only the second start of 07-cache counts.
+
 ## What the numbers do not say
 
 - **16 tasks are few.** Everybody has one try, and the same participant can do a little better or worse the next time. A lead of one or two tasks can be luck.
