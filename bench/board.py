@@ -36,8 +36,9 @@ def read_task(path: Path) -> Task:
     return task
 
 
-def all_tasks() -> list[Task]:
-    return [read_task(path) for path in sorted((HERE / "tasks").glob("*.md"))]
+def all_tasks(folder: str = "tasks") -> list[Task]:
+    """`practice` has the tasks for trying out changes of the team. They are not on the scoreboard."""
+    return [read_task(path) for path in sorted((HERE / folder).glob("*.md"))]
 
 
 def overview() -> dict:

@@ -4,6 +4,7 @@
     python bench/run.py tool codex                   measure a tool of the runner (docs/RUNNER.md)
     python bench/run.py model groq openai/gpt-oss-120b      measure one model through its API
     python bench/run.py team                         measure the whole team of this repository, with the free keys from .env
+    python bench/run.py practice NAME [KEY=value]    try a version of the team on the practice tasks, which are not on the scoreboard
     python bench/run.py judge                        judge the saved answers again, without asking anybody
     python bench/run.py show                         print the scoreboard
 
@@ -180,7 +181,7 @@ def build_team() -> str:
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name in sorted(set(git("ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0"))):
             # The hidden tests and the solutions stay outside, too.
-            if name and Path(name).name != ".env" and not name.startswith("bench/tasks/") and (HERE.parent / name).is_file():
+            if name and Path(name).name != ".env" and not name.startswith(("bench/tasks/", "bench/practice/")) and (HERE.parent / name).is_file():
                 tar.add(HERE.parent / name, name)
     runner.say("Building the image for the team ...")
     done = subprocess.run(["docker", "build", "--quiet", "-t", TEAM_IMAGE, "-f", "bench/Dockerfile", "-"], input=buffer.getvalue(), capture_output=True)
@@ -189,9 +190,9 @@ def build_team() -> str:
     return git("describe", "--always", "--dirty", "--exclude", "*").decode().strip()
 
 
-def with_team(task: Task) -> dict:
+def with_team(task: Task, settings: dict | None = None) -> dict:
     """Plan, code, tests, review and merge in one container, which is thrown away afterwards. So no task learns from another one."""
-    job = {"task": {k: getattr(task, k) for k in ("name", "title", "level", "text", "start")}, "keys": {name: value for name in TEAM_KEYS if (value := settings_of(name))}}
+    job = {"task": {k: getattr(task, k) for k in ("name", "title", "level", "text", "start")}, "keys": {name: value for name in TEAM_KEYS if (value := settings_of(name))} | (settings or {})}
     name = f"orchestrator-team-{uuid.uuid4().hex[:12]}"
     try:
         done = subprocess.run(["docker", "run", "--rm", "-i", "--init", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -243,7 +244,7 @@ def load(path: Path) -> dict:
 
 
 def save(path: Path, data: dict) -> None:
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -259,12 +260,12 @@ def note(task: Task, answer: dict) -> dict:
     return {"solved": solved, "seconds": round(answer["seconds"], 1), "why": why} | merged
 
 
-def measure(name: str, facts: dict, ask) -> None:
+def measure(name: str, facts: dict, ask, practice: bool = False) -> None:
     if not runner.is_built(JUDGE):
         runner.build(JUDGE)
-    path, answers = RESULTS / f"{name}.json", ANSWERS / f"{name}.json"
+    path, answers = (HERE / "practice" / "results" if practice else RESULTS) / f"{name}.json", ANSWERS / ("practice" if practice else "") / f"{name}.json"
     record, saved = load(path) or facts | {"results": {}}, load(answers)
-    for task in all_tasks():
+    for task in all_tasks("practice" if practice else "tasks"):
         if task.name in record["results"]:
             continue
         started = time.monotonic()
@@ -286,7 +287,7 @@ def measure(name: str, facts: dict, ask) -> None:
 
 
 def verify() -> bool:
-    """A task is fair only when its tests fail at the start and pass with a solution."""
+    """A task is fair only when its tests fail at the start and pass with a solution. That counts for the practice tasks, too."""
     if not runner.is_built(JUDGE):
         runner.build(JUDGE)
 
@@ -296,7 +297,7 @@ def verify() -> bool:
 
     fine = True
     with ThreadPoolExecutor(3) as pool:
-        for task, ok, output in pool.map(check, all_tasks()):
+        for task, ok, output in pool.map(check, all_tasks() + all_tasks("practice")):
             fine = fine and ok
             print(f"{'ok ' if ok else 'BAD'} {task.name}" + ("" if ok else f"\n{output}"), flush=True)
     return fine
@@ -349,6 +350,9 @@ def main(args: list[str]) -> None:
                 lambda task: with_model(provider, model, task))
     elif command == "team" and not rest:
         measure("team", {"label": "The whole team", "kind": "team", "model": "", "version": build_team()}, with_team)
+    elif command == "practice" and rest and re.fullmatch(r"[a-z0-9-]+", rest[0]) and all("=" in r for r in rest[1:]):
+        settings = dict(r.split("=", 1) for r in rest[1:])
+        measure(rest[0], {"label": rest[0], "kind": "team", "model": "", "version": build_team(), "settings": settings}, lambda task: with_team(task, settings), practice=True)
     elif command == "judge" and not rest:
         judge_again()
     elif command == "show" and not rest:

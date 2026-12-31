@@ -56,6 +56,17 @@ One task takes several requests, so the 16 tasks can need more than one day of f
 
 The first measurement, on 1 January 2027 with the free models of Groq alone, gave 9 of 16. One of these models answering once, gpt-oss-120b, solved 11. So with these models the team did not pay off yet. The measurement had to be continued in several sittings, and 07-cache was started twice, because the program that measures gave up when a model returned an empty answer. That has been corrected, and only the second start of 07-cache counts.
 
+## Practice tasks
+
+Whoever improves the team by looking at the tasks it failed ends up with a team that knows these 16 tasks. So there are 12 other ones in [bench/practice](../bench/practice), built in the same way, for trying out a change:
+
+```bash
+python bench/run.py practice before                      # the team as it is now, under a name of your choice
+python bench/run.py practice no-examiner SWARM_EXAMINER=0   # and once more with another setting
+```
+
+The results are in `bench/practice/results`. They are not on the scoreboard, and 12 tasks with one try each only show large differences.
+
 ## What the numbers do not say
 
 - **16 tasks are few.** Everybody has one try, and the same participant can do a little better or worse the next time. A lead of one or two tasks can be luck.
