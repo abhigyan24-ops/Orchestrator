@@ -401,7 +401,8 @@ async def update_task_status(
 
 async def claim_for_swarm() -> Optional[Tuple[int, str]]:
     """Take the oldest ready task with a repository. Two tasks of one repository are given out at the same time only when
-    they change different files. Otherwise the second one would build on code that the first is about to change."""
+    they change different files. Otherwise the second one would build on code that the first is about to change.
+    For the same reason a task never overtakes an older one that changes the same files."""
     token = uuid.uuid4().hex
     async with transaction() as c:
         await c.execute("SELECT pg_advisory_xact_lock(730502)")
@@ -412,8 +413,10 @@ async def claim_for_swarm() -> Optional[Tuple[int, str]]:
                 SELECT t.id FROM tasks t
                 WHERE t.status = 'ready' AND t.repo_url IS NOT NULL AND NOT EXISTS (
                     SELECT 1 FROM tasks o
-                    WHERE o.status = 'in_progress' AND o.claim_token IS NOT NULL AND lower(o.repo_url) = lower(t.repo_url)
+                    WHERE lower(o.repo_url) = lower(t.repo_url)
                         AND (cardinality(t.files) = 0 OR cardinality(o.files) = 0 OR t.files && o.files)
+                        AND (o.status = 'in_progress' AND o.claim_token IS NOT NULL
+                             OR o.status = 'ready' AND (o.created_at, o.id) < (t.created_at, t.id))
                 )
                 ORDER BY t.created_at, t.id LIMIT 1
                 FOR UPDATE SKIP LOCKED

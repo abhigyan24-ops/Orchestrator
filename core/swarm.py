@@ -496,7 +496,7 @@ async def _run_task(task_id: int, claim: str, folder: str) -> None:
 
     await run.git.clone_repo()
     await run.git.check_write_access()
-    healthy, base_output = await check_default_branch(folder)
+    healthy, base_output = await check_default_branch(folder, await run.git.head())
     await run.step("tests", "The default branch passes its tests" if healthy else "The default branch fails its tests", base_output)
     if not healthy and task.dependencies:
         # One broken merge must not spread into everything that builds on it.
@@ -707,6 +707,7 @@ async def _add_tests(run: Run, diff: str, writer_family: str) -> None:
         return
     run.after |= written
     run.files = list(dict.fromkeys([*written, *run.files]))
+    await remember_files(run.task.id, run.claim, written)
     await run.step("code", f"Test engineer ({reply.model.id}) added tests", make_diff(run.before, written))
 
 

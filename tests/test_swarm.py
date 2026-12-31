@@ -6,10 +6,10 @@ import time
 
 import pytest
 
-from core import planner, pm_llm, sentinel, settings, swarm, task_manager
+from core import planner, pm_llm, qa_runner, sentinel, settings, swarm, task_manager
 from core.git_agent import extract_owner_repo, slugify
 from core.models import TaskStatus
-from core.qa_runner import execute_test_command, verify_and_run_task_tests
+from core.qa_runner import check_default_branch, execute_test_command, verify_and_run_task_tests
 from core.edits import parse_changes, safe_path
 from core.router import Model, router
 from core.workers import Workers
@@ -130,6 +130,45 @@ async def test_qa_runs_pytest_style_tests_and_leaves_the_workspace_alone(tmp_pat
     passed, _ = await verify_and_run_task_tests(str(tmp_path), good)
     assert not passed
     assert os.listdir(tmp_path) == ["tests"]
+
+
+@pytest.fixture
+def commands(tmp_path, monkeypatch):
+    """Two copies of a repository that needs a package. No command really runs, and each remembers how many ran at that moment."""
+    seen, running = [], []
+
+    def run(cmd, cwd, timeout=None):
+        running.append(cmd)
+        seen.append(("pip" if "pip" in cmd else "pytest", len(running)))
+        time.sleep(0.05)
+        if "pip" in cmd:
+            os.makedirs(cmd[cmd.index("--target") + 1])     # fails when somebody else is in the middle of the same thing
+        running.pop()
+        return 0, "1 passed"
+
+    monkeypatch.setattr(qa_runner, "execute_test_command", run)
+    monkeypatch.setattr(qa_runner, "CACHE", str(tmp_path / "cache"))
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "requirements.txt").write_text("demo==1.0\n")
+        (tmp_path / name / "test_it.py").write_text("def test_it():\n    assert 1 + 1 == 2\n")
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_installing_and_testing_takes_turns(tmp_path, commands):
+    results = await asyncio.gather(*(verify_and_run_task_tests(str(tmp_path / name), {}) for name in ("one", "two")))
+    assert [passed for passed, _ in results] == [True, True], results
+    assert commands == [("pip", 1), ("pytest", 1), ("pytest", 1)]         # the second one finds the package
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_passed_is_not_tested_before_every_task(tmp_path, commands, monkeypatch):
+    check = lambda commit: check_default_branch(str(tmp_path / "one"), commit)
+    assert (await asyncio.gather(check("a1"), check("a1")))[1] == (True, "The tests of this commit passed before.")
+    assert len(commands) == 2 and (await check("b2"))[0] and len(commands) == 3
+    monkeypatch.setattr(qa_runner, "execute_test_command", lambda *a, **k: (commands.append("failed"), (1, "1 failed"))[1])
+    assert [(await check("c3"))[0], (await check("c3"))[0]] == [False, False] and commands[3:] == ["failed", "failed"]
 
 
 @pytest.mark.asyncio

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import deque
 from typing import Tuple, List, Dict, Optional
 
 from core.isolation import separate
@@ -440,11 +441,27 @@ def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[
         return run_test_suite(copy)
 
 
+# Waiting for models takes the most time, and several tasks can do that at once. Installing and testing takes turns: a free server
+# has 512 MB of memory and a tenth of a processor, and two tasks would install the same packages into the same folder.
+_turn = threading.Lock()
+_healthy: deque[str] = deque(maxlen=50)      # commits whose tests passed
+
+
+def _in_turn(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], commit: str = "") -> Tuple[bool, str]:
+    with _turn:                              # the time limits begin after this
+        if commit in _healthy:
+            return True, "The tests of this commit passed before."
+        passed, output = _run_in_copy(workspace_dir, files_written)
+        if passed and commit:
+            _healthy.append(commit)
+        return passed, output
+
+
 async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str]) -> Tuple[bool, str]:
     """Check the tests that a task wrote, then run the whole suite against its branch."""
-    return await asyncio.to_thread(_run_in_copy, workspace_dir, files_written)
+    return await asyncio.to_thread(_in_turn, workspace_dir, files_written)
 
 
-async def check_default_branch(workspace_dir: str) -> Tuple[bool, str]:
-    """Run the tests that are already in the repository, before anything is changed."""
-    return await asyncio.to_thread(_run_in_copy, workspace_dir, None)
+async def check_default_branch(workspace_dir: str, commit: str = "") -> Tuple[bool, str]:
+    """Run the tests that are already in the repository, before anything is changed. Every task begins with this, so a commit that passed counts."""
+    return await asyncio.to_thread(_in_turn, workspace_dir, None, commit)

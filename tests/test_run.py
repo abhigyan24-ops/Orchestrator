@@ -878,6 +878,22 @@ async def test_one_repository_is_worked_on_by_one_worker(db_pool):
 
 
 @pytest.mark.asyncio
+async def test_a_task_does_not_overtake_an_older_one_that_changes_the_same_files(db_pool):
+    for files in (["cart.py"], ["cart.py", "receipt.py"], ["receipt.py"], ["README.md"]):
+        await task_manager.add_task("p", "T", "backend", repo_url=URL, files=files)
+
+    async def take():
+        claimed = await task_manager.claim_for_swarm()
+        return claimed and claimed[0]
+
+    assert [await take() for _ in range(3)] == [1, 4, None]         # 3 would fit next to 1, but it may need what 2 does before it
+    await task_manager.update_task_status(1, "done")
+    assert [await take() for _ in range(2)] == [2, None]
+    await task_manager.update_task_status(2, "done")
+    assert await take() == 3
+
+
+@pytest.mark.asyncio
 async def test_a_task_waits_for_all_its_parents_even_when_they_finish_together(db_pool):
     for _ in range(5):
         a = await task_manager.add_task("p", "A", "backend")
