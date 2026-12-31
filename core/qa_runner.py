@@ -408,6 +408,12 @@ async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str,
     return await asyncio.to_thread(_in_turn, workspace_dir, files_written)
 
 
+def failed_tests(output: str) -> List[str]:
+    """The names of the failed tests in the output of pytest or of Node's test runner."""
+    names = re.findall(r"^FAILED \S+?::(\S+)|^\s*not ok \d+ - (.+)$", output, re.M)
+    return list(dict.fromkeys(a or b.strip() for a, b in names if not b.strip().endswith((".js", ".cjs", ".mjs"))))
+
+
 def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
     with _turn, tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
@@ -421,9 +427,7 @@ def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[
         command = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", path] if path.endswith(".py") else \
             ["node", "--test", "--test-reporter=tap", path]
         exit_code, output = execute_test_command(command, cwd=copy)
-    names = re.findall(r"^FAILED \S+?::(\S+)|^\s*not ok \d+ - (.+)$", output, re.M)
-    names = list(dict.fromkeys(a or b.strip() for a, b in names if not b.strip().endswith((".js", ".cjs", ".mjs"))))
-    return exit_code == 0, output, names
+    return exit_code == 0, output, failed_tests(output)
 
 
 async def run_checks(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:

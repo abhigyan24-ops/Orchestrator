@@ -171,6 +171,31 @@ async def test_a_proof_that_demands_what_the_task_does_not_say_is_refuted(bench,
     assert "demands something that the task does not say" in bench.models.prompts["reviewer"][1]
 
 
+async def no_checks(run):
+    return ""
+
+
+async def test_correct_code_is_not_bent_to_fit_a_wrong_test(bench, monkeypatch):
+    monkeypatch.setattr(swarm, "EXAMINER", True)
+    monkeypatch.setattr(swarm, "_examine", no_checks)
+    asked = played(monkeypatch, json.dumps({"checks": [{"name": "test_mul", "words": "", "worked_out": "2 * 3 = 6", "right": False}]}))
+    bench.play([change("a * b", expected=7), change("a * b").split("```", 2)[2].strip()], [YES])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert asked[0][0] == "arbiter" and not bench.models.prompts.get("analyst")
+    assert "do not bend the code" in bench.models.prompts["developer"][1] and "test_mul" in bench.models.prompts["developer"][1]
+
+
+@pytest.mark.parametrize("answer", [json.dumps({"checks": [{"name": "test_mul", "words": "Add mul(a, b) that multiplies", "worked_out": "6", "right": True}]}), None])
+async def test_an_own_test_that_is_right_or_undecided_goes_to_the_analyst(bench, monkeypatch, answer):
+    monkeypatch.setattr(swarm, "EXAMINER", True)
+    monkeypatch.setattr(swarm, "_examine", no_checks)
+    played(monkeypatch, *([answer] if answer else [None, None]))
+    bench.play([change("a + b"), FIX], [YES])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE and bench.models.prompts["analyst"], task.result_summary
+
+
 async def test_the_analyst_knows_which_tests_nobody_has_checked(bench):
     bench.play([change("a * b", expected=7), change("a * b").split("```", 2)[2].strip()], [YES])
     await bench.run()

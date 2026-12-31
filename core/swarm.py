@@ -20,7 +20,7 @@ from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, mak
 from core.git_agent import Checks, Conflict, GitAgent, GitHubError, MergeRefused, Moved, NothingChanged, PushedMeanwhile, Unreachable, slugify
 from core.models import Task, TaskStatus
 from core.pm_llm import NoModelAvailable, Reply, call_llm, current_task, parse_json_reply
-from core.qa_runner import check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
+from core.qa_runner import failed_tests, check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
 from core.repo_map import RepoMap, excerpt, share
 from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
@@ -673,7 +673,7 @@ async def _judge(run: Run) -> bool:
         await run.rejected("tests_failed")
         run.feedback = f"The tests failed:\n{output[-min(6000, run.budget // 4):]}"
         if more:
-            run.feedback += await _analyse(run, diff)
+            run.feedback += await _question_own_tests(run, output) or await _analyse(run, diff)
         return False
 
     if EXAMINER and (problem := await _examine(run)):
@@ -700,6 +700,25 @@ async def _judge(run: Run) -> bool:
         await run.rejected("rejected")
         return False
     return await _deliver(run, approved, review, output)
+
+
+async def _question_own_tests(run: Run, output: str) -> str:
+    """The writer's new tests can be wrong as well, and then every repair makes correct code worse. Returns nothing when they are right."""
+    texts = {p: (text, run.before.get(p) or "") for p, text in run.after.items() if text and is_test_file(p)}
+    code = "\n\n".join(f"=== {p} ===\n{text}" for p, (text, _) in texts.items())
+    # Node also reports the group around a failed test.
+    failed = [f for f in failed_tests(output) if not re.search(rf"describe\(\s*['\"`]{re.escape(f)}['\"`]", code)]
+    is_new = lambda name: any(name in new and name not in old for new, old in texts.values())      # noqa: E731
+    if not EXAMINER or not failed or not all(is_new(f.partition("[")[0].rpartition("::")[2]) for f in failed):
+        return ""                                    # older tests hold, and a file that does not run is no question of the task
+    right = await examiner.confirm(run.text, code, output, failed, run.writer.model.family)
+    if right is None or not (wrong := [f for f in failed if f not in right]):
+        return ""
+    await run.step("analysis", f"{len(wrong)} of the team's own new tests may be wrong", f"The task has no sentence that demands: {', '.join(wrong)}")
+    text = ("\n\nThese tests came with the change, and nobody had checked them. A colleague compared them with the task and found no sentence that "
+            f"demands what they expect: {', '.join(wrong)}. Work out the expected values again from the words of the task, correct the tests, "
+            "and do not bend the code to fit them.")
+    return text + "".join(f"\n{name} is right: {reason}" for name, reason in right.items())
 
 
 async def _try(run: Run, language: str, code: str) -> tuple[bool, str, list[str]]:
