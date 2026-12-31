@@ -169,6 +169,59 @@ async def test_a_model_that_may_only_write_little_gets_the_short_jobs(db_conn, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["", "```python app.py\nx ="])
+async def test_a_model_that_thought_until_the_end_is_asked_to_think_less(db_conn, monkeypatch, first):
+    writer, asked = Model("groq", "openai/gpt-oss-120b", 100_000), []
+
+    def completion(**options):
+        asked.append(options.get("extra_body"))
+        response = answer("done" if options.get("extra_body") else first)
+        response.choices[0].finish_reason = "stop" if options.get("extra_body") else "length"
+        return response
+
+    r = make(writer, monkeypatch=monkeypatch)
+    monkeypatch.setattr(litellm, "completion", completion)
+    reply = await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
+    assert (reply.text, reply.finished) == ("done", True) and asked == [None, {"reasoning_effort": "low"}]
+    assert not r.is_resting(writer) and r.used_today(writer)[0] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"])
+async def test_a_model_that_calls_a_tool_is_told_that_there_is_none(db_conn, monkeypatch, name):
+    writer, asked = Model("groq", name, 100_000), []
+
+    def completion(**options):
+        asked.append(options["messages"])
+        if len(asked) == 1:
+            raise litellm.BadRequestError("Tool choice is none, but model called a tool", name, "groq")
+        return answer("done")
+
+    r = make(writer, monkeypatch=monkeypatch)
+    monkeypatch.setattr(litellm, "completion", completion)
+    assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")).text == "done"
+    assert "no tools" in asked[1][-1]["content"] and len(asked[0]) == 1 and not r.is_resting(writer)
+
+
+@pytest.mark.asyncio
+async def test_a_second_failure_counts_once(db_conn, monkeypatch):
+    writer, asked, failures = Model("groq", "openai/gpt-oss-120b", 100_000), [], []
+
+    def completion(**options):
+        asked.append(options)
+        response = answer("")
+        response.choices[0].finish_reason = "length"
+        return response
+
+    r = make(writer, monkeypatch=monkeypatch)
+    monkeypatch.setattr(r, "failed", lambda model, *rest: failures.append(model))
+    monkeypatch.setattr(litellm, "completion", completion)
+    with pytest.raises(pm_llm.NoModelAvailable):
+        await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
+    assert len(asked) == 2 and failures == [writer]
+
+
+@pytest.mark.asyncio
 async def test_a_request_that_can_never_fit_is_not_waited_for(monkeypatch):
     asked = []
 

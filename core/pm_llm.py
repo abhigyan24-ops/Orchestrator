@@ -91,8 +91,12 @@ def retry_after(error: Exception) -> Optional[float]:
     return hours * 3600 + minutes * 60 + seconds
 
 
-def _complete(model: Model, messages: list[dict], require_json: bool, tokens: int):
-    """One blocking request to one model."""
+# These models think before they answer, and both share one limit. The amount of thinking can be chosen.
+THINKS = re.compile(r"gpt-oss")
+
+
+def _complete(model: Model, messages: list[dict], require_json: bool, tokens: int, brisk: bool = False):
+    """One blocking request to one model. `brisk`: with little thinking, so that there is room for the answer."""
     provider = router.providers[model.provider]
     options = {"messages": messages, "timeout": LLM_TIMEOUT_SECONDS, "api_key": provider.key, "num_retries": 0}
     if model.provider == "ollama":
@@ -107,6 +111,8 @@ def _complete(model: Model, messages: list[dict], require_json: bool, tokens: in
     if provider.request_limit:
         # Groq counts the reserved answer against the limit per minute.
         options["max_tokens"] = min(max(1000, router.limit(model) - tokens - 300), router.answer_limit(model))
+    if brisk and THINKS.search(model.name):
+        options["extra_body"] = {"reasoning_effort": "low"}
     if require_json:
         try:
             return litellm.completion(**options, response_format={"type": "json_object"})
@@ -146,16 +152,36 @@ class _Failed(Exception):
 SHORTER = re.compile(r"request too large.*output tokens per minute.*?limit:? (\d+)", re.I | re.S)
 
 
-async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int, answer: int) -> Reply:
-    """One call to one model. The router and the log learn how it went, even when nobody waits for the answer any more."""
+class _Again(Exception):
+    """An answer that is worth asking for once more."""
+
+    def __init__(self, message: str, usage=None):
+        super().__init__(message)
+        self.usage = usage
+
+
+async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int, answer: int, brisk: bool = False) -> Reply:
+    """One call to one model. The router and the log learn how it went, even when nobody waits for the answer any more.
+
+    Two mistakes have nothing to do with a limit, so the model is asked once more at once (`brisk`) and does not have to rest: it thought
+    until too little was left for the answer, or it called a tool although there is none.
+    """
     started = time.monotonic()
     try:
-        response = await asyncio.get_running_loop().run_in_executor(_threads, _complete, model, messages, require_json, tokens)
+        response = await asyncio.get_running_loop().run_in_executor(_threads, _complete, model, messages, require_json, tokens, brisk)
         text = response.choices[0].message.content
+        cut_off = THINKS.search(model.name) and (getattr(response.choices[0], "finish_reason", "") == "length" or not (text or "").strip())
+        if cut_off and not brisk:
+            raise _Again("The answer was cut off, because the model thought for too long.", getattr(response, "usage", None))
         if not (text or "").strip():
             raise ValueError("The model returned an empty answer.")
     except Exception as e:
         message = str(e)
+        if not brisk and (isinstance(e, _Again) or "model called a tool" in message):
+            await _log(role, model, started, getattr(e, "usage", None), message)
+            router.started(model)
+            more = [] if isinstance(e, _Again) else [{"role": "user", "content": "There are no tools here. Do not call one. Write your answer as text."}]
+            return await _ask(model, [*messages, *more], role, require_json, tokens, answer, brisk=True)
         # Groq reports a request that can never fit as if there were too many of them. Waiting does not make it smaller.
         too_large = isinstance(e, litellm.ContextWindowExceededError) or "request too large" in message.lower()
         status = 413 if too_large else int(getattr(e, "status_code", 0) or 0)
@@ -164,7 +190,7 @@ async def _ask(model: Model, messages: list[dict], role: str, require_json: bool
         if (shorter := SHORTER.search(message)) and router.shorten(model, int(shorter[1])) and router.answer_limit(model) >= answer:
             print(f"LLM: {model.id} may write only {shorter[1]} tokens at a time. Asking again for a shorter answer.")
             router.started(model)
-            return await _ask(model, messages, role, require_json, tokens, answer)
+            return await _ask(model, messages, role, require_json, tokens, answer, brisk)
         print(f"LLM: {model.id} failed ({status or type(e).__name__}).")
         raise _Failed(f"{model.id}: {said(message)}", status in (0, 429) or status >= 500)
     router.succeeded(model)
