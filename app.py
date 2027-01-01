@@ -1,17 +1,17 @@
 import os
 from dotenv import load_dotenv
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import asyncio
 from fastmcp.utilities.lifespan import combine_lifespans
 import uvicorn
 
-from mcp_server.auth import token_matches
+from mcp_server.auth import verify_token
 from mcp_server.server import mcp
 from api.routes import router as api_router
-from api.runner import router as runner_router
+from api.runner import router as runner_router, who
 from api.dashboard import router as dashboard_router
 from db.connection import apply_schema, init_pool, close_pool
 from core import isolation, plans, together
@@ -25,6 +25,8 @@ CONTENT_POLICY = (
     "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
     "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
+# For every answer. Browsers then use only https for this address, and tell other websites nothing about it.
+ALWAYS = {"Strict-Transport-Security": "max-age=31536000", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 
 # Create FastMCP Streamable HTTP subapp.
 # path="/mcp" means the MCP handler is registered at /mcp inside the subapp.
@@ -70,31 +72,28 @@ app = FastAPI(
     title="Multi-Agent Orchestrator MCP",
     description="Shared context and quota management for AI coding tools",
     lifespan=combine_lifespans(app_lifespan, mcp_app.lifespan),
+    docs_url=None, redoc_url=None, openapi_url=None,       # a map of all addresses only helps strangers
 )
 
 
 @app.middleware("http")
-async def mcp_auth_middleware(request: Request, call_next):
-    """Protect /mcp endpoints — accepts Bearer token header OR ?token= query param."""
-    if request.url.path.startswith("/mcp"):
-        token = None
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ", 1)[1].strip()
-        elif "token" in request.query_params:
-            token = request.query_params.get("token")
-
-        if not token:
-            return JSONResponse({"detail": "Missing or invalid token"}, status_code=401)
-
-        if not token_matches(token):
-            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-
-    response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith(("/static", "/replay", "/dashboard")):
+async def door(request: Request, call_next):
+    """Looks at the key before anything else of a request is read. Otherwise strangers could fill the memory with huge requests."""
+    path = request.scope["path"]          # the same text that decides which function answers
+    try:
+        if path.startswith("/api/runner/"):
+            await who(request)
+        elif path.startswith(("/api", "/mcp")):
+            await verify_token(request)
+        response = await call_next(request)
+    except HTTPException as e:
+        response = JSONResponse({"detail": e.detail}, e.status_code, e.headers)
+    if path.startswith(("/api", "/mcp")):
+        response.headers.setdefault("Cache-Control", "no-store")
+    else:
         response.headers.setdefault("Cache-Control", "no-cache")   # the browser asks whether a file changed, so an update shows at once
         response.headers["Content-Security-Policy"] = CONTENT_POLICY
-        response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers.update(ALWAYS)
     return response
 
 

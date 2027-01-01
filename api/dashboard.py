@@ -4,13 +4,14 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from core import settings
+from core import pm_llm, settings
 from core.team import ROLES
 from db.connection import get_connection
+from mcp_server.auth import let_in
 
 router = APIRouter(tags=["dashboard"])
 security = HTTPBasic()
@@ -18,26 +19,14 @@ security = HTTPBasic()
 PAGE = Path(__file__).parent.parent / "templates" / "dashboard.html"
 
 
-def verify_dashboard_auth(credentials: HTTPBasicCredentials = Depends(security)) -> str:
-    """Constant-time HTTP Basic Auth verification for dashboard endpoints."""
-    expected_username = os.environ.get("DASHBOARD_USERNAME", "admin")
-    expected_password = os.environ.get("DASHBOARD_PASSWORD")
-    if not expected_password:
+async def verify_dashboard_auth(request: Request, credentials: HTTPBasicCredentials = Depends(security)) -> str:
+    """Constant-time comparison of the name and the password."""
+    password = os.environ.get("DASHBOARD_PASSWORD")
+    if not password:
         raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD on the server to use the dashboard.")
-
-    is_username_correct = secrets.compare_digest(
-        credentials.username.encode("utf8"), expected_username.encode("utf8")
-    )
-    is_password_correct = secrets.compare_digest(
-        credentials.password.encode("utf8"), expected_password.encode("utf8")
-    )
-
-    if not (is_username_correct and is_password_correct):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Basic"},
-        )
+    name = secrets.compare_digest(credentials.username.encode("utf8"), os.environ.get("DASHBOARD_USERNAME", "admin").encode("utf8"))
+    right = secrets.compare_digest(credentials.password.encode("utf8"), password.encode("utf8"))
+    let_in(request, credentials.password, name and right, headers={"WWW-Authenticate": "Basic"})
     return credentials.username
 
 
@@ -60,8 +49,7 @@ async def status_data() -> dict[str, Any]:
             FROM llm_calls WHERE created_at > NOW() - INTERVAL '24 hours' GROUP BY 1, 2 ORDER BY calls DESC, 1, 2
         """)
         calls = await c.fetch(
-            "SELECT id, task_id, role, provider, model, ok, duration_ms, LEFT(error, $1) AS error, created_at FROM llm_calls ORDER BY id DESC LIMIT 20",
-            ERROR_CHARS)
+            "SELECT id, task_id, role, provider, model, ok, duration_ms, error, created_at FROM llm_calls ORDER BY id DESC LIMIT 20")
         # Rows without a date only say that the tool could be used. Nobody ever looked, so they say nothing about it.
         tools = await c.fetch("""
             SELECT tool_name AS tool, model_name AS model, status, reset_at, last_checked FROM quota_status
@@ -71,7 +59,8 @@ async def status_data() -> dict[str, Any]:
         "swarm_enabled": await settings.get("swarm_enabled"),
         "tasks": [dict(r) for r in tasks],
         "models": [dict(r) for r in models],
-        "calls": [{**dict(r), "role": ROLES[r["role"]].title if r["role"] in ROLES else r["role"]} for r in calls],
+        "calls": [{**dict(r), "role": ROLES[r["role"]].title if r["role"] in ROLES else r["role"],
+                   "error": r["error"] and pm_llm.said(r["error"])[:ERROR_CHARS]} for r in calls],
         "tools": [dict(r) for r in tools],
     }
 

@@ -1,165 +1,149 @@
+"""The door: who gets in, what happens to somebody who tries one key after another, and what strangers see."""
+import httpx
 import pytest
-from fastapi import FastAPI, Depends
 from fastapi.testclient import TestClient
-from mcp_server.auth import verify_token
+
+from app import app
+from mcp_server import auth
+
+NO_DATABASE = True
+TOKEN = "invented-token-that-is-long-enough-to-be-safe"
+HELLO = {"jsonrpc": "2.0", "method": "initialize", "id": 1,
+         "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}}
+MCP = {"Accept": "application/json, text/event-stream"}
+
+
+def key(text):
+    return {"Authorization": f"Bearer {text}"}
+
 
 @pytest.fixture
-def auth_test_app(monkeypatch):
-    monkeypatch.setenv("MCP_AUTH_TOKEN", "super-secret-token")
-    app = FastAPI()
-
-    @app.get("/protected")
-    async def protected_route(token: str = Depends(verify_token)):
-        return {"authenticated": True, "token": token}
-
-    return app
+def client(monkeypatch):
+    """The real app without its start and its database. `/api/swarm/status` needs neither."""
+    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
+    return TestClient(app)
 
 
-def test_auth_valid_bearer_header(auth_test_app):
-    client = TestClient(auth_test_app)
-    response = client.get(
-        "/protected",
-        headers={"Authorization": "Bearer super-secret-token"}
-    )
-    assert response.status_code == 200
-    assert response.json() == {"authenticated": True, "token": "super-secret-token"}
+def test_only_the_right_token_opens(client):
+    path = "/api/swarm/status"
+    assert client.get(path, headers=key(TOKEN)).status_code == 200
+    assert client.get(path, headers=key("wrong")).status_code == 401
+    assert client.get(path, headers={"Authorization": f"Basic {TOKEN}"}).status_code == 401
+    answer = client.get(path)
+    assert answer.status_code == 401 and "Authorization: Bearer" in answer.json()["detail"]
 
 
-def test_auth_invalid_bearer_header(auth_test_app):
-    client = TestClient(auth_test_app)
-    response = client.get(
-        "/protected",
-        headers={"Authorization": "Bearer wrong-token"}
-    )
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid auth token"
+@pytest.mark.parametrize("path", ["/api/swarm/status", "/mcp", "/api/runner/next"])
+def test_a_token_in_the_address_opens_nothing(client, path):
+    """It would end up in the logs of the server and in the history of the browser."""
+    assert client.get(f"{path}?token={TOKEN}").status_code == 401 and client.post(f"{path}?token={TOKEN}", json=HELLO).status_code == 401
 
 
-def test_auth_valid_query_param(auth_test_app):
-    client = TestClient(auth_test_app)
-    response = client.get("/protected?token=super-secret-token")
-    assert response.status_code == 200
-    assert response.json() == {"authenticated": True, "token": "super-secret-token"}
+def test_a_server_without_a_token_lets_nobody_in(client, monkeypatch):
+    monkeypatch.delenv("MCP_AUTH_TOKEN")
+    for given in ("", "x", TOKEN):
+        answer = client.get("/api/swarm/status", headers=key(given))
+        assert answer.status_code == 401 and "MCP_AUTH_TOKEN is not set" in answer.json()["detail"]
 
 
-def test_auth_invalid_query_param(auth_test_app):
-    client = TestClient(auth_test_app)
-    response = client.get("/protected?token=invalid-query-token")
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid auth token"
-
-
-def test_auth_missing_token(auth_test_app):
-    client = TestClient(auth_test_app)
-    response = client.get("/protected")
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Missing or invalid token"
-
-
-def test_auth_missing_server_config(monkeypatch):
-    monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
-    app = FastAPI()
-
-    @app.get("/protected")
-    async def protected_route(token: str = Depends(verify_token)):
-        return {"authenticated": True}
-
-    client = TestClient(app)
-    response = client.get("/protected?token=some-token")
-    assert response.status_code == 401
-    assert response.json()["detail"] == "MCP_AUTH_TOKEN not configured on server"
-
-
-def test_mcp_middleware_query_param(monkeypatch):
-    from app import mcp_auth_middleware
-    monkeypatch.setenv("MCP_AUTH_TOKEN", "super-secret-token")
-    
-    app = FastAPI()
-    app.middleware("http")(mcp_auth_middleware)
-
-    @app.get("/mcp/test")
-    async def mcp_test_endpoint():
-        return {"status": "ok"}
-
-    client = TestClient(app)
-    
-    # Query param valid
-    res_qp = client.get("/mcp/test?token=super-secret-token")
-    assert res_qp.status_code == 200
-    assert res_qp.json() == {"status": "ok"}
-
-    # Bearer header valid
-    res_hdr = client.get("/mcp/test", headers={"Authorization": "Bearer super-secret-token"})
-    assert res_hdr.status_code == 200
-    assert res_hdr.json() == {"status": "ok"}
-
-    # Query param invalid
-    res_bad_qp = client.get("/mcp/test?token=wrong-token")
-    assert res_bad_qp.status_code == 401
-
-    # Missing token
-    res_missing = client.get("/mcp/test")
-    assert res_missing.status_code == 401
-
-
-def test_streamable_mcp_mount_get_and_post(monkeypatch):
+def test_mcp_answers_behind_the_door(monkeypatch):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
     from contextlib import asynccontextmanager
+    from fastapi import FastAPI
     from fastmcp import FastMCP
-    from app import mcp_auth_middleware
-
-    monkeypatch.setenv("MCP_AUTH_TOKEN", "super-secret-token")
-
-    test_mcp = FastMCP("test_streamable")
-    @test_mcp.tool()
-    def ping() -> str:
-        return "pong"
-
-    sub = test_mcp.http_app(path="/", transport="streamable-http")
+    from app import door
+    sub = FastMCP("test").http_app(path="/mcp", transport="streamable-http")
 
     @asynccontextmanager
-    async def sub_lifespan(app: FastAPI):
-        async with sub.lifespan(app):
+    async def lifespan(_):
+        async with sub.lifespan(sub):
             yield
-
-    app = FastAPI(lifespan=sub_lifespan)
-    app.middleware("http")(mcp_auth_middleware)
-    app.mount("/mcp", sub)
-
-    with TestClient(app) as client:
-        # 1. GET /mcp with ?token= -> returns 400 (Bad Request: Missing session ID per MCP spec, NOT 401 and NOT 405)
-        res_get_qp = client.get("/mcp?token=super-secret-token")
-        assert res_get_qp.status_code == 400
-        assert "Missing session ID" in res_get_qp.text
-
-        # 2. GET /mcp without token -> returns 401
-        res_get_no_auth = client.get("/mcp")
-        assert res_get_no_auth.status_code == 401
-
-        # 3. POST /mcp with ?token= -> returns 200 (NOT 405)
-        init_payload = {
-            "jsonrpc": "2.0",
-            "method": "initialize",
-            "id": 1,
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "test", "version": "1.0"}
-            }
-        }
-        res_post_qp = client.post("/mcp?token=super-secret-token", json=init_payload)
-        assert res_post_qp.status_code == 200
-        assert "2024-11-05" in res_post_qp.text
-
-        # 4. POST /mcp with Authorization Bearer header -> returns 200 (NOT 405)
-        res_post_hdr = client.post(
-            "/mcp",
-            headers={"Authorization": "Bearer super-secret-token"},
-            json=init_payload
-        )
-        assert res_post_hdr.status_code == 200
-
-        # 5. POST /mcp without token -> returns 401
-        res_post_no_auth = client.post("/mcp", json=init_payload)
-        assert res_post_no_auth.status_code == 401
+    small = FastAPI(lifespan=lifespan)
+    small.middleware("http")(door)
+    small.mount("/", sub)
+    with TestClient(small) as c:
+        assert c.post("/mcp", json=HELLO, headers=MCP).status_code == 401
+        answer = c.post("/mcp", json=HELLO, headers=MCP | key(TOKEN))
+        assert answer.status_code == 200 and "2024-11-05" in answer.text
 
 
+# ---- One key after another ----
+
+def tries(client, n, path="/api/swarm/status", **more):
+    return [client.get(path, headers=key(f"guess-{i}") | more).status_code for i in range(n)]
+
+
+def test_who_tries_many_keys_has_to_wait(client, monkeypatch):
+    assert tries(client, auth.WRONG_KEYS + 2) == [401] * auth.WRONG_KEYS + [429, 429]
+    answer = client.get("/api/swarm/status", headers=key("guess-again"))
+    assert "Too many wrong keys" in answer.json()["detail"] and 0 < int(answer.headers["retry-after"]) <= auth.WAIT_SECONDS + 1
+    assert client.get("/api/swarm/status", headers=key(TOKEN)).status_code == 200, "nobody can lock the owner out"
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "short")
+    assert client.get("/api/swarm/status", headers=key("short")).status_code == 429, "a short token could be guessed, so even the right one waits"
+    monkeypatch.setattr(auth, "WAIT_SECONDS", -1)
+    assert client.get("/api/swarm/status", headers=key("short")).status_code == 200
+
+
+def test_the_same_old_key_counts_once(client):
+    """A forgotten browser tab asks again and again."""
+    assert {client.get("/api/swarm/status", headers=key("old")).status_code for _ in range(40)} == {401}
+
+
+def test_the_password_of_the_status_page_cannot_be_tried_out(client, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "sunshine")
+    codes = [client.get("/dashboard", auth=("admin", f"guess-{i}")).status_code for i in range(auth.WRONG_KEYS + 1)]
+    assert codes == [401] * auth.WRONG_KEYS + [429]
+    assert client.get("/dashboard", auth=("admin", "sunshine")).status_code == 429
+
+
+def test_strangers_are_told_apart_by_their_address(client, monkeypatch):
+    other = {"CF-Connecting-IP": "203.0.113.9"}
+    tries(client, auth.WRONG_KEYS)
+    assert tries(client, 1, **other) == [429], "anybody can write this header"
+    monkeypatch.setenv("RENDER", "true")
+    assert tries(client, 1, **other) == [401], "there, Cloudflare writes it"
+    homes = [auth.address(httpx_request(ip)) for ip in ("2001:db8:1:2::1", "2001:db8:1:2:ffff::9", "2001:db8:1:3::1", "invented")]
+    assert homes == ["2001:db8:1:2::/64", "2001:db8:1:2::/64", "2001:db8:1:3::/64", "unknown"]
+
+
+def httpx_request(ip):
+    from fastapi import Request
+    return Request({"type": "http", "headers": [(b"cf-connecting-ip", ip.encode())], "client": ("10.0.0.1", 1)})
+
+
+def test_only_so_many_addresses_are_remembered(client, monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setattr(auth, "ADDRESSES", 3)
+    for i in range(9):
+        tries(client, 1, **{"CF-Connecting-IP": f"203.0.113.{i}"})
+    assert list(auth._wrong) == ["203.0.113.6", "203.0.113.7", "203.0.113.8"]
+
+
+# ---- What strangers see ----
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/tasks", "/api/runner/jobs/1/result", "/mcp"])
+async def test_nothing_that_a_stranger_sends_is_read(monkeypatch, path):
+    """FastAPI reads a whole request before it looks at the key. A few huge ones would fill the memory of a small server."""
+    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
+    sent = []
+
+    async def endless():
+        for i in range(1000):
+            sent.append(i)
+            yield b"x" * 65_536
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as c:
+        assert (await c.post(path, content=endless())).status_code == 401
+    assert sent == []
+
+
+def test_there_is_no_map_of_the_addresses(client):
+    assert {client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")} == {404}
+
+
+def test_every_answer_carries_the_rules_for_browsers(client):
+    for path in ("/", "/health", "/static/app.js", "/api/swarm/status", "/nothing"):
+        headers = client.get(path).headers
+        assert headers["x-content-type-options"] == "nosniff" and headers["referrer-policy"] == "no-referrer" and "max-age" in headers["strict-transport-security"], path
+    assert client.get("/api/swarm/status").headers["cache-control"] == "no-store"
+    assert "default-src 'self'" in client.get("/").headers["content-security-policy"]

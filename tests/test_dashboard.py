@@ -45,7 +45,7 @@ async def test_shows_what_happened_and_no_secrets(client, db_pool):
         await c.executemany("""
             INSERT INTO llm_calls (task_id, role, provider, model, ok, prompt_tokens, completion_tokens, duration_ms, error, created_at)
             VALUES ($1, $2, 'groq', 'glm-1', $3, 900, 100, $4, $5, NOW() - $6 * INTERVAL '1 hour')
-        """, [(task, "backend", True, 2000, None, 1), (task, "backend", False, 9000, "busy " * 100, 2), (None, "gone_role", True, 4000, None, 30)])
+        """, [(task, "backend", True, 2000, None, 1), (task, "backend", False, 9000, '{"error": {"message": "busy %s", "code": 429}}' % ("x" * 200), 2), (None, "gone_role", True, 4000, None, 30)])
         await c.execute("UPDATE quota_status SET status = 'exhausted', last_checked = NOW(), reset_at = NOW() + INTERVAL '3 hours' WHERE tool_name = 'codex'")
     async with client:
         answer = await client.get("/dashboard/data", auth=LOGIN)
@@ -60,7 +60,7 @@ async def test_shows_what_happened_and_no_secrets(client, db_pool):
     model, = data["models"]
     assert (model["calls"], model["failed"], model["tokens"], model["ms"]) == (2, 1, 2000, 2000)
     assert [(call["role"], call["ok"]) for call in data["calls"]] == [("gone_role", True), ("Backend developer", False), ("Backend developer", True)]
-    assert len(data["calls"][1]["error"]) == 160
+    assert data["calls"][1]["error"] == "busy " + "x" * 155        # what the provider said, and not its raw data
 
     # The other tools in the table are only examples that nobody ever reported about.
     assert [(t["tool"], t["status"]) for t in data["tools"]] == [("codex", "exhausted")]

@@ -8,15 +8,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 from core import agents
+from mcp_server.auth import bearer, let_in
 
 router = APIRouter(prefix="/api/runner", tags=["runner"])
 
 
 async def who(request: Request) -> agents.Runner:
-    kind, _, key = request.headers.get("Authorization", "").partition(" ")
-    runner = await agents.runner_for(key.strip()) if kind == "Bearer" and key.strip() else None
-    if runner is None:
-        raise HTTPException(status_code=401, detail="This runner key is not valid.")
+    key = bearer(request)
+    runner = await agents.runner_for(key) if key else None
+    let_in(request, key, runner is not None, "This address needs the key of a connected computer.")
     return runner
 
 
