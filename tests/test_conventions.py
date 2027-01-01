@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from core.conventions import check_loading, loaded, tidy, with_imports, with_right_paths, with_runner_names, without_expect
+from core.conventions import check_loading, loaded, tidy, with_imports, with_right_names, with_right_paths, with_runner_names, without_expect
 from core.edits import EditError, apply_changes, parse_changes
 
 NO_DATABASE = True
@@ -164,3 +164,34 @@ def test_names_of_jest_become_those_of_node():
     assert "const { before, after } = require('node:test');\n" in fixed and "All(" not in fixed
     own = "const { beforeAll } = require('./helpers');\nbeforeAll(() => {});\n"
     assert with_runner_names("a.test.js", own, {}) == own
+
+
+@pytest.mark.parametrize("there, line, right", [
+    ("module.exports = { retry };", "const retry = require('../lib/retry');", "const { retry } = require('../lib/retry');"),
+    ("function retry() {}\nmodule.exports = {\n  other,\n  retry: retry,\n};", 'const retry = require("../lib/retry.js");', 'const { retry } = require("../lib/retry.js");'),
+    ("exports.retry = async () => 1;", "const retry = require('../lib/retry.js');", "const { retry } = require('../lib/retry.js');"),
+    ("module.exports = retry;", "const { retry } = require('../lib/retry.js');", "const retry = require('../lib/retry.js');"),
+    ("module.exports = function (a) {};", "const { retry } = require('../lib/retry.js');", "const retry = require('../lib/retry.js');"),
+    ("export async function retry() {}", "import retry from '../lib/retry.js';", "import { retry } from '../lib/retry.js';"),
+    ("function run() {}\nexport { run as retry };", "import retry from '../lib/retry.js';", "import { retry } from '../lib/retry.js';"),
+    ("export default class Retry {}", "import { Retry } from '../lib/retry.js';", "import Retry from '../lib/retry.js';"),
+    # Right as they are, or not clear
+    ("module.exports = { retry };", "const { retry } = require('../lib/retry.js');", ""), ("module.exports = { retry };", "const lib = require('../lib/retry.js');", ""),
+    ("module.exports = { retry };", "const retry = require('../lib/retry.js');\nretry.retry(1);", ""), ("module.exports = retry;\nmodule.exports.retry = retry;", "const { retry } = require('../lib/retry.js');", ""),
+    ("module.exports = retry;\nmodule.exports.retry = retry;", "const retry = require('../lib/retry.js');", ""), ("module.exports = { retry };", "const { retry, other } = require('../lib/retry.js');", ""),
+    ("module.exports = {};", "const retry = require('../lib/retry.js');", ""), ("module.exports = { retry };", "const retry = require('../lib/missing.js');", ""), ("module.exports = { retry };", "const retry = require('retry');", "")])
+def test_a_name_is_taken_out_of_the_file_in_the_way_it_was_put_there(tmp_path, there, line, right):
+    assert with_right_names(str(tmp_path), "tests/retry.test.js", line, {"lib/retry.js": there}) == (right or line)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/retry.js").write_text(there)
+    assert loaded(str(tmp_path), "tests/retry.test.js", line, {}) == (right or line), "also for a file that the change does not touch"
+
+
+def test_a_forgotten_assert_is_loaded(tmp_path):
+    body = "test('a', async () => {\n  await assert.rejects(f());\n  assert(x);\n});\n"
+    done = loaded(str(tmp_path), "a.test.js", body, {})
+    assert done == "const assert = require('node:assert');\nconst { test } = require('node:test');\n" + body
+    assert loaded(str(tmp_path), "a.test.mjs", body, {}).startswith("import assert from 'node:assert';\nimport { test } from 'node:test';\n")
+    for there in ("const { strictEqual, assert } = require('chai');\n", "import { assert } from 'chai';\n", "function assert(x) {}\n"):
+        assert "node:assert" not in loaded(str(tmp_path), "a.test.js", there + body, {})
+    assert "node:assert" not in loaded(str(tmp_path), "a.test.js", "test('a', (t) => {\n  t.assert.ok(1);\n  // assert(1)\n});\n", {})

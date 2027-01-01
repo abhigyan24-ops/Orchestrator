@@ -77,6 +77,20 @@ async def test_checks_without_a_check_are_not_used(monkeypatch):
     played(monkeypatch, "```python tests/test_examiner.py\nfrom app import mul\n\ndef test_a():\n    assert mul(2, 3) == 6\n```")
     code, by = await examiner.write_checks(TASK, "", "py", "gpt")
     assert "mul(2, 3) == 6" in code and by == "test/gemini-1"
+    played(monkeypatch, "Here they are:\n```python\nx = 1\n```\nand\n```python\nfrom app import mul\n\ndef test_a():\n    assert mul(2, 3) == 6\n```\n")
+    assert "mul(2, 3) == 6" in (await examiner.write_checks(TASK, "", "py", "gpt"))[0], "there is only one file, so its name may be missing"
+    played(monkeypatch, "```python\nfrom app import mul\n\ndef test_a():\n    assert mul(2, 3) == 6\n")
+    assert await examiner.write_checks(TASK, "", "py", "gpt"), "the model ended by itself, so only the last line is missing"
+
+
+@pytest.mark.parametrize("language, answer, kept", [
+    ("py", "Here:\n```python tests/test_examiner.py\nimport pytest\n\ndef test_a():\n    assert f(1) == 1\n\n@pytest.mark.parametrize('n', [\n    1,\n])\ndef test_b(n):\n    assert f(", "import pytest\n\ndef test_a():\n    assert f(1) == 1\n"),
+    ("js", "```javascript\nconst { f } = require('../f.js');\ntest('a', () => {\n  assert.ok(f(1));\n});\n\ntest('b', () => {\n  ass", "const { f } = require('../f.js');\ntest('a', () => {\n  assert.ok(f(1));\n});\n"),
+    ("py", "```python\nimport pytest\n\ndef test_a():\n    assert f(", ""),
+    ("py", "```python tests/test_examiner.py\ndef test_a():\n    assert f(1)\n```\nAnd one more", "def test_a():\n    assert f(1)"),
+])
+def test_the_complete_tests_of_an_answer_that_was_cut_off_are_kept(language, answer, kept):
+    assert examiner.code_in(answer, False, language).strip() == kept.strip()
 
 
 # ---- In a whole run ----

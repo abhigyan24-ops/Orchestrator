@@ -176,6 +176,30 @@ def with_right_paths(root: str, path: str, text: str, known: Iterable[str]) -> s
     return re.sub(r"(\brequire\(\s*|\bfrom\s+)(['\"])(\.{1,2}/[^'\"\n]+)\2", right, text)
 
 
+ONE_EXPORT = re.compile(r"^[ \t]*(?:module\.exports\s*=\s*(?:async\s+)?(?:function\b|class\b|\w+\s*;?[ \t]*$)|export\s+default\b)", re.M)
+LIST_EXPORT = re.compile(r"^[ \t]*(?:module\.exports\s*=\s*|export\s*)\{([^{}]*)\}", re.M)
+NAME_EXPORT = re.compile(r"^[ \t]*(?:(?:module\.)?exports\.(\w+)\s*=(?!=)|export\s+(?:async\s+)?(?:function\*?|class|const|let|var)\s+(\w+))", re.M)
+
+
+def with_right_names(root: str, path: str, text: str, files: dict[str, Optional[str]]) -> str:
+    """The test file with the brackets that belong to a loaded file: `{ retry }` when it exports several names, and `retry` when it exports only that."""
+    def right(found: re.Match) -> str:
+        begin, name, middle, quote, way = found["begin"], found["name"], found["middle"], found["quote"], found["way"]
+        wanted = posixpath.normpath(posixpath.join(posixpath.dirname(path), way))
+        there = next((t for end in ("", *JS, "/index.js") if (t := files.get(wanted + end) or read_text(root, wanted + end))), None)
+        if not there:
+            return found[0]
+        names = {re.split(r"\s+as\s+|\s*:\s*", part.strip())[-1 if "export" in begin or " as " in part else 0] for part in ",".join(LIST_EXPORT.findall(there)).split(",") if part.strip()}
+        names |= {a or b for a, b in NAME_EXPORT.findall(there)}
+        alone, bare = bool(ONE_EXPORT.search(there)), name.strip("{} \t")
+        if name[0] != "{" and bare in names and not alone and not re.search(rf"\b{re.escape(bare)}\s*\.\s*(?:{'|'.join(map(re.escape, names))})\b", text):
+            return f"{begin}{{ {bare} }}{middle}{quote}{way}{quote}"
+        if name[0] == "{" and alone and bare not in names:
+            return f"{begin}{bare}{middle}{quote}{way}{quote}"
+        return found[0]
+    return re.sub(r"""(?P<begin>\b(?:const|let|var|import)\s+)(?P<name>\w+|\{\s*\w+\s*\})(?P<middle>\s*=\s*require\(\s*|\s+from\s+)(?P<quote>['"])(?P<way>\.{1,2}/[^'"\n]+)(?P=quote)""", right, text)
+
+
 # Names that mean the same thing in every test.
 WELL_KNOWN = {"pytest": "import pytest", "math": "import math", "json": "import json", "re": "import re", "os": "import os",
               "floor": "from math import floor", "ceil": "from math import ceil", "timedelta": "from datetime import timedelta"}
@@ -276,7 +300,9 @@ def _whole(root: str, path: str, text: str, package: dict, files: dict[str, Opti
     """One test file with everything it uses loaded."""
     if path.endswith(JS):
         text = with_right_paths(root, path, text, [p for p, content in files.items() if content is not None])
-        return with_runner_names(path, without_expect(path, text, package), package)
+        text = with_runner_names(path, without_expect(path, with_right_names(root, path, text, files), package), package)
+        known = re.search(r"\b(?:import|const|let|var|function)\b[\w\s{},:*]*\bassert\b", text)
+        return _with_line(path, text, package, "assert", "node:assert") if not known and re.search(r"^[ \t]*(?:await[ \t]+)?assert(?:\.\w+)*\(", text, re.M) else text
     return with_imports(text, read_text(root, path), files) if path.endswith(".py") else text
 
 

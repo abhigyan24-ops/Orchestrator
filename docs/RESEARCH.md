@@ -42,3 +42,24 @@ Measured on the 12 [practice tasks](SCOREBOARD.md#practice-tasks) on 1 January 2
 
 - Most repairs went into tests that could not run, because a name was not loaded. A program adds these lines now. Such errors were rare in the last run, and the failures that stayed are mostly wrong results.
 - Node's test runner ends with 0 when a group of tests breaks before its first test. The team took that for "all tests passed" and merged a wrong change, the one in the last row. That hole was in the version before as well. It was closed after the last run, and tests now cover it.
+
+### The words for the examiner, measured on their own
+
+A whole run of the team takes hours and a day's tokens, and with 12 tasks a small improvement drowns in luck. So one part was measured separately: how good are the checks that the examiner writes? [bench/exam.py](../bench/exam.py) plants one small mistake at a time into the correct solution of a task, such as `<` instead of `<=` or a forgotten line, and counts how many of them the checks notice. 288 such mistakes in 28 tasks were used, and only those that some of the hidden tests miss, because the others are easy to find.
+
+The reason to look was a wrong answer that the team had merged. The task had about 14 rules, and the instructions allowed 8 checks. One of the rules that stayed out was a time limit. The new instructions first ask for a list of all rules, then for up to 15 small tests, and they say that a limit has to be measured.
+
+Four versions were tried on the practice tasks, and the best one then ran once on the 16 tasks of the scoreboard, which nobody had looked at while writing it. Two answers for each task, by Solar Mini 4.5, a small free model:
+
+| Instructions | Tasks | Mistakes noticed | Checks that refuse a correct solution |
+| :--- | :--- | ---: | ---: |
+| Before | Practice | 176 of 236 (75%) | 57 of 284 (20%) |
+| **Now** | Practice | **204 of 236 (86%)** | 81 of 614 (13%) |
+| Before | Scoreboard | 256 of 340 (75%) | 69 of 370 (19%) |
+| **Now** | Scoreboard | **288 of 340 (85%)** | 102 of 764 (13%) |
+
+On the scoreboard tasks the new words were better in 10, equal in 3 and worse in 3. If they changed nothing, a gain like this would still come out in 0.6% of the cases. A small check on top: the program sometimes has to choose between equal mistakes, and with another choice, in which 29 of 289 were different, the result stayed at 75% before and 85% now.
+
+What this does not show: it is one model, the mistakes are small ones made by a program, and it is a measurement of the checks and not of the whole team. An answer is also twice as long now, with a median of 1,710 tokens instead of 890. And there are still wrong checks, more of them in total than before, because there are more checks. That is why a failed one still needs the arbiter and its sentence from the task.
+
+The same runs showed three ways in which good checks were lost, and a program repairs them now: a function that was loaded the wrong way (`const retry = require(...)` for a file that exports `{ retry }`), a forgotten `assert`, and an answer that was cut off, of which the complete tests are kept.

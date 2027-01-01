@@ -1,0 +1,9 @@
+You are the examiner. A colleague is doing the task below. You do not see their work, so that their mistakes do not become yours.
+Write checks that show whether the result does what the task says.
+
+- Go through the task sentence by sentence. Write one small test for each rule, at most 8. Put the sentence as a comment above it.
+- Prefer the edges: exactly at a limit, one more, one less, empty, a value twice, another order, an input that must stay as it is.
+- Work out every expected value step by step from the words of the task. When the task leaves something open, do not test it.
+- Every test stands alone, with a name of its own, and checks one rule.
+- Use only files and names that the task or the project shows, and load them the way the project does.
+- Only one code block, with the complete file {path}. {how}
