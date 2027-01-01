@@ -823,6 +823,23 @@ async function drawKeys() {
             h('thead', {}, h('tr', {}, ['Tool', 'Account', 'State', ''].map(x => h('th', { scope: 'col' }, x)))),
             h('tbody', {}, other.map(k => h('tr', {}, h('td', {}, k.tool_name), h('td', {}, k.account_label), h('td', {}, k.status), h('td', {}, remove(k)))))))
             : h('p', {}, 'None. You need these only if tools such as Cursor share accounts through the orchestrator.'),
+        drawSafety(),
+    ];
+}
+
+const SAFETY = { good: ['good', 'In order'], look: ['ask', 'Worth a look'], bad: ['bad', 'Needs to be fixed'] };
+
+// It can take a moment, because the packages are looked up on the internet. The rest of the page does not wait for it.
+function drawSafety() {
+    const list = h('ul', { class: 'panel safety' }, h('li', {}, 'Checking…'));
+    api('/security').then(items => list.replaceChildren(...items.map(({ state, title, text }) => {
+        const [sign, meaning] = SAFETY[state];
+        return h('li', { class: state }, h('h3', {}, h('span', { role: 'img', 'aria-label': meaning }, icon(sign)), title), h('p', {}, text));
+    })), error => list.replaceChildren(h('li', {}, h('p', { class: 'error' }, error.message))));
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Is everything safe?'),
+            h('p', {}, 'What protects your keys and your repositories right now. What needs you comes first.')),
+        list,
     ];
 }
 

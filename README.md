@@ -47,7 +47,7 @@ This lets the whole team work on a small practice repository on your computer. W
 ### Limits
 
 - Free models do not match the best paid ones on hard tasks. Small, well described tasks work best.
-- The team's code runs on the server during tests. It runs in a copy without `.git`, without the server's environment variables and with a time limit. On Linux it also cannot read them from the running server (`core/isolation.py`), and the log says at startup how far that works on your system. **This is still not a sandbox**: it runs as the same user, with network access and the server's files. Run the server in a container if that matters to you.
+- The team's code runs on the server during tests. On Linux such a test can only touch its own copy of the repository: not the server's files, not its keys, and not the work of other tasks. It can still use the internet, and Windows and macOS have no such lock. [SECURITY.md](SECURITY.md) says what protects the server and what does not.
 - Some free plans may use what you send for training. Read the terms before you use them on private code.
 - TypeScript test files need an `npm test` script. Without one, the task fails instead of passing untested.
 
@@ -70,6 +70,7 @@ This lets the whole team work on a small practice repository on your computer. W
 | **People first** | What you merge, close or push yourself always counts more than what the team is doing. Changes you request in a review on GitHub go back to the team |
 | **Matching for coding tools** | `get_next_task` compares the caller's models with the difficulty of a task |
 | **Accounts and keys** | Each key is tested at its provider before it is saved, and again whenever you want. Stored encrypted (Fernet). Used-up quotas are remembered until they reset |
+| **Is everything safe?** | A list on the Keys page says what protects the server right now and what you should do: weak packages, a token with too many rights, an open address, a short password |
 | **Shared project notes** | Architecture, progress log and handoff notes that every connected tool can read and write |
 | **Watchdog** | Finds stalled tasks and looks for a common cause when a project fails three times in a day |
 | **Alerts** | Discord webhook, Telegram bot and the server log |
@@ -102,9 +103,10 @@ A small prediction model, trained on about 3,000 marked answers, tries to tell f
 |---|---|
 | Server | FastAPI + FastMCP (Streamable HTTP) |
 | Database | PostgreSQL via `asyncpg` (async connection pool) |
-| LLM Calls | LiteLLM |
+| LLM Calls | Its own small client, `core/chat.py`. It replaced LiteLLM, which needed more than half of the server's memory: 254 MB before, 123 MB after |
 | Frontend | HTML, CSS and JavaScript without a framework |
-| Auth | Bearer token for MCP clients; HTTP Basic Auth for dashboard |
+| Auth | Bearer token for MCP clients; HTTP Basic Auth for dashboard. Whoever tries many wrong keys has to wait |
+| Isolation | Landlock, a lock in the Linux kernel, around every test of generated code |
 | Encryption | Fernet symmetric encryption for stored API keys |
 | Deployment | Render.com (web service) + Neon Serverless Postgres |
 
@@ -214,7 +216,7 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram bot token for Sentinel alerts |
 | `TELEGRAM_CHAT_ID` | Optional | Telegram chat ID for Sentinel alerts |
 
-> Do not set `PRIMARY_PM_URL` on Render. It is for Ollama on your own computer.
+> Do not set `PRIMARY_PM_URL` on Render. It is for Ollama on your own computer. A tunnel to your computer is open to everybody who knows its address, unless it asks for a password: `https://name:password@address`.
 
 ---
 
@@ -225,6 +227,7 @@ app.py                      Startup, authentication for /mcp
 core/team.py                The roles, their instructions and preferred models
 core/router.py              Finds free models and decides who gets a call
 core/pm_llm.py              Calls to models, and the project head
+core/chat.py                One request to one model, in the format of its provider
 core/plans.py               Conversations with the project head, up to the approval
 core/recording.py           Turns a finished job into a file for the replay page, and takes out keys and addresses
 core/planner.py             Turns answers into a draft, and a draft into tasks
@@ -241,13 +244,15 @@ core/results.py             How the team's own work ended
 core/repo_map.py            Outline of a repository, picks the files that matter
 core/edits.py               Reads and applies the changes a model proposes
 core/qa_runner.py           Runs the tests
-core/isolation.py           Keeps the server's keys away from the code that is tested
+core/isolation.py           Keeps the server away from the code that is tested
+core/cage.py                The lock for that: starts a program that can only touch certain folders
 core/git_agent.py           Git and the GitHub API: pull requests, checks, reviews
 core/sentinel.py            Reviews, stalled tasks, common causes, alerts
 core/events.py              History of a task, signal for live updates
 core/quota_tracker.py       Used-up quotas of coding tools
 core/credential_manager.py  Encrypted keys
 core/key_check.py           Asks the provider about a key before it is saved
+core/security.py            What protects this server, for the list on the Keys page
 core/context_manager.py     Shared project notes
 api/                        REST API and the read-only status page
 mcp_server/                 MCP tools and token check

@@ -283,6 +283,12 @@ pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; 
 .panel > li { display: grid; grid-template-columns: minmax(12rem, 5fr) minmax(0, 6fr) 15.5rem; align-items: center; gap: .35rem 1.5rem; padding: .9rem 1.15rem; }
 .draft .panel > li { display: block; }
 .team.panel > li { grid-template-columns: minmax(12rem, 5fr) minmax(0, 7fr); }
+.safety.panel > li { grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); align-items: start; }
+.safety h3 { align-items: flex-start; }
+.safety span { display: flex; margin-top: .1rem; }
+.safety .good span { color: var(--good); }
+.safety .look span { color: var(--need); }
+.safety .bad span { color: var(--bad); }
 .panel p { color: var(--soft); overflow-wrap: anywhere; }
 .panel p.error { color: var(--bad); }
 .panel .tools { margin: 0; justify-content: flex-end; gap: .4rem .9rem; }
@@ -402,7 +408,7 @@ meter { width: 6rem; vertical-align: middle; }
     button, select { min-height: 2.5rem; }
     .choice button { min-height: calc(2.5rem - 6px); }
     .gap { display: none; }
-    .panel > li, .team.panel > li, .scores > li { grid-template-columns: minmax(0, 1fr); align-items: start; }
+    .panel > li, .team.panel > li, .safety.panel > li, .scores > li { grid-template-columns: minmax(0, 1fr); align-items: start; }
     .panel .tools { justify-content: flex-start; margin-top: .3rem; }
     .scores > li { grid-template-columns: minmax(0, 1fr) auto; }
     .scores .total { grid-column: 2; grid-row: 1; }

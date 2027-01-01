@@ -5,7 +5,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from bench import board as scoreboard
 from db.connection import get_connection
-from core import agents, context_manager, events, issues, key_check, planner, plans, pm_llm, recording, repeats, results, settings, team, together
+from core import agents, context_manager, events, issues, key_check, planner, plans, pm_llm, recording, repeats, results, security, settings, team, together
 from core.git_agent import Conflict, GitAgent, _get_github_pat, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import decrypt_key, encrypt_key
@@ -122,6 +122,19 @@ def _end_of(encrypted: str) -> str:
     return key[-4:] if len(key) >= 20 else ""
 
 
+async def _github_token() -> str:
+    try:
+        return await _get_github_pat()
+    except RuntimeError:
+        return ""
+
+
+@router.get("/security")
+async def get_security():
+    """What protects this server, and what its owner can still do. No key is part of the answer."""
+    return await security.overview(await _github_token())
+
+
 class ToolName(BaseModel):
     tool_name: str
 
@@ -131,10 +144,7 @@ async def test_credential(req: ToolName):
     """Ask the provider about the key that is in use now, whether it was saved here or comes from the server settings."""
     name = req.tool_name.strip().lower()
     if name == "github pat":
-        try:
-            key = await _get_github_pat()
-        except RuntimeError:
-            key = ""
+        key = await _github_token()
     else:
         await model_router.ready()
         key = model_router.providers[name].key if name in model_router.providers else ""
