@@ -1,0 +1,45 @@
+{
+ "label": "before",
+ "kind": "team",
+ "model": "Groq",
+ "version": "9a6deb2-dirty",
+ "settings": {},
+ "results": {
+  "p01-size": {
+   "solved": true,
+   "seconds": 70.4,
+   "why": "",
+   "merged": true
+  },
+  "p02-ranges": {
+   "solved": true,
+   "seconds": 3.5,
+   "why": "",
+   "merged": true
+  },
+  "p03-shorten": {
+   "solved": false,
+   "seconds": 5.4,
+   "why": "Failed: cut between words, no comma or full stop in front",
+   "merged": true
+  },
+  "p04-csv": {
+   "solved": false,
+   "seconds": 74.4,
+   "why": "The team stopped and asked for a person."
+  },
+  "p05-limiter": {
+   "solved": true,
+   "seconds": 6.3,
+   "why": "",
+   "merged": true
+  },
+  "p06-roman": {
+   "solved": true,
+   "seconds": 42.9,
+   "why": "",
+   "merged": true
+  }
+ },
+ "measured": "2027-01-01"
+}

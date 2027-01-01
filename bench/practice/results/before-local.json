@@ -1,0 +1,75 @@
+{
+ "label": "before-local",
+ "kind": "team",
+ "model": "Ollama (this computer)",
+ "version": "9a6deb2-dirty",
+ "settings": {
+  "LLM_PROVIDERS": "ollama",
+  "PRIMARY_PM_URL": "http://host.docker.internal:11434",
+  "LOCAL_CONTEXT_TOKENS": "8192",
+  "LOCAL_MODEL_MAX_GB": "6"
+ },
+ "results": {
+  "p01-size": {
+   "solved": false,
+   "seconds": 310.0,
+   "why": "The team stopped and asked for a person."
+  },
+  "p02-ranges": {
+   "solved": false,
+   "seconds": 251.3,
+   "why": "The team stopped and asked for a person."
+  },
+  "p03-shorten": {
+   "solved": false,
+   "seconds": 284.7,
+   "why": "The team stopped and asked for a person."
+  },
+  "p04-csv": {
+   "solved": false,
+   "seconds": 316.9,
+   "why": "The team stopped and asked for a person."
+  },
+  "p05-limiter": {
+   "solved": false,
+   "seconds": 310.3,
+   "why": "The team stopped and asked for a person."
+  },
+  "p06-roman": {
+   "solved": false,
+   "seconds": 267.7,
+   "why": "The team stopped and asked for a person."
+  },
+  "p07-settings": {
+   "solved": false,
+   "seconds": 285.2,
+   "why": "The team stopped and asked for a person."
+  },
+  "p08-table": {
+   "solved": false,
+   "seconds": 314.2,
+   "why": "The team stopped and asked for a person."
+  },
+  "p09-cron": {
+   "solved": false,
+   "seconds": 463.0,
+   "why": "The team stopped and asked for a person."
+  },
+  "p10-paths": {
+   "solved": false,
+   "seconds": 463.1,
+   "why": "The team stopped and asked for a person."
+  },
+  "p11-template": {
+   "solved": false,
+   "seconds": 405.0,
+   "why": "The team stopped and asked for a person."
+  },
+  "p12-library": {
+   "solved": false,
+   "seconds": 370.8,
+   "why": "The team stopped and asked for a person."
+  }
+ },
+ "measured": "2027-01-01"
+}

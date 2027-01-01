@@ -26,3 +26,19 @@ Most papers were read as abstracts and summaries, not from the first to the last
 - **A language server or an index of the code.** In a [small study](https://arxiv.org/pdf/2608.13568) it helped in a noisy repository and made no difference in a clean one. The outline and the search that the team has are enough for small projects.
 - **A framework for agents.** The state machine here is a few hundred lines and fits its database. A framework would replace the part that already works.
 - **Training a model of our own to write code.** Even a [frugal attempt](https://arxiv.org/html/2601.20789v2) took about 40 days of a strong graphics card. The small model that was trained here picks other models, and [it lost its exam](PICKER.md).
+
+## What came out of it
+
+Measured on the 12 [practice tasks](SCOREBOARD.md#practice-tasks) on 1 January 2027, one try each:
+
+| Team | Models | Solved | Merged although wrong |
+| :--- | :--- | :--- | :--- |
+| Before these changes | Groq's free models | 4 of the 6 that were tried, then the tokens of the day were used up | 1 |
+| Before these changes | Models with 3 to 8 billion parameters on a laptop | 0 of 12 | 0 |
+| With the checks above | The same laptop models | 0 of 12 | 0 |
+| With forgotten imports put right as well | The same laptop models | 0 of 12 | 1 |
+
+**So no gain is proven.** The laptop models are too weak to show a difference, and the new version has not been measured with Groq's models yet. What the runs did show were mistakes in the team itself:
+
+- Most repairs went into tests that could not run, because a name was not loaded. A program adds these lines now. Such errors were rare in the last run, and the failures that stayed are mostly wrong results.
+- Node's test runner ends with 0 when a group of tests breaks before its first test. The team took that for "all tests passed" and merged a wrong change, the one in the last row. That hole was in the version before as well. It was closed after the last run, and tests now cover it.
