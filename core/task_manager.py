@@ -330,7 +330,7 @@ async def list_tasks(
     limit: int = 50,
     conn: Optional[Connection] = None
 ) -> List[Task]:
-    """Retrieve tasks with optional filtering by project_id and status."""
+    """The newest tasks, in the order in which they were made."""
     async def _execute(c: Connection):
         clauses = []
         args = []
@@ -343,9 +343,9 @@ async def list_tasks(
         
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         args.append(limit)
-        query = f"{WITH_DEPENDENCIES} {where} ORDER BY id ASC LIMIT ${len(args)}"
+        query = f"{WITH_DEPENDENCIES} {where} ORDER BY id DESC LIMIT ${len(args)}"
         rows = await c.fetch(query, *args)
-        return [Task(**dict(r)) for r in rows]
+        return [Task(**dict(r)) for r in reversed(rows)]
 
     if conn:
         return await _execute(conn)

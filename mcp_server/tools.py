@@ -1,9 +1,17 @@
 import json
+from typing import Annotated
+
 from mcp_server.server import mcp
 from core import task_manager
 from core import context_manager
 from core import events
 from core import planner
+from core.team import CATEGORIES
+
+# What a model reads about the values that several tools share.
+Project = Annotated[str, "Name of the project, for example shop"]
+TaskId = Annotated[int, "Number of the task"]
+Repository = Annotated[str, "Address of the repository, such as https://github.com/you/shop. Only with it can the team work on the task by itself"]
 
 
 async def _handoff(task) -> dict:
@@ -15,7 +23,7 @@ async def _handoff(task) -> dict:
 
 
 @mcp.tool()
-async def get_task_details(task_id: int) -> str:
+async def get_task_details(task_id: TaskId) -> str:
     """
     One task in full: description, acceptance criteria, results of the tasks it depended on, and its history.
     """
@@ -27,7 +35,7 @@ async def get_task_details(task_id: int) -> str:
 
 
 @mcp.tool()
-async def report_status(task_id: int, message: str) -> str:
+async def report_status(task_id: TaskId, message: Annotated[str, "One sentence, for example: The tests pass, I write the README now"]) -> str:
     """
     Say what you are doing on a task you hold. Call this every few minutes during long work:
     a task without a sign of life for 25 minutes is marked as stalled.
@@ -39,7 +47,11 @@ async def report_status(task_id: int, message: str) -> str:
 
 
 @mcp.tool()
-async def get_next_task(project_id: str, tool_name: str, available_models: list[str] = None) -> str:
+async def get_next_task(
+    project_id: Project,
+    tool_name: Annotated[str, "Your own name, for example claude-code or cursor"],
+    available_models: Annotated[list[str], "Names of the models you can still use, the one that will do the work first"] = None
+) -> str:
     """
     Fetch the next available task for this project that matches your tool's model capabilities.
     Provide available_models (list of strings) to ensure you only get tasks you have quota to handle.
@@ -53,15 +65,15 @@ async def get_next_task(project_id: str, tool_name: str, available_models: list[
 
 @mcp.tool()
 async def report_task_progress(
-    task_id: int, 
-    success: bool, 
-    summary: str, 
-    quota_exceeded: bool = False, 
-    raw_response: str = "",
-    model_exhausted: str = "",
-    partial_summary: str = "",
-    working_branch: str = "",
-    reset_hint_hours: float = 24.0
+    task_id: TaskId,
+    success: Annotated[bool, "True only when the work is finished and its tests pass"],
+    summary: Annotated[str, "What you changed, or why it did not work"],
+    quota_exceeded: Annotated[bool, "True when your model has no quota left. The task then waits for another one"] = False,
+    raw_response: Annotated[str, "The error message of the provider, word for word"] = "",
+    model_exhausted: Annotated[str, "Name of the model without quota"] = "",
+    partial_summary: Annotated[str, "What is done and what is missing, for whoever goes on"] = "",
+    working_branch: Annotated[str, "Branch with the unfinished work"] = "",
+    reset_hint_hours: Annotated[float, "Hours until the quota is back, as far as you know"] = 24.0
 ) -> str:
     """
     Report the completion, failure, or quota exhaustion for a specific task.
@@ -77,17 +89,17 @@ async def report_task_progress(
 
 @mcp.tool()
 async def create_task(
-    project_id: str, 
-    title: str, 
-    category: str, 
-    description: str = "", 
-    depends_on: int | list[int] = None, 
-    repo_url: str = None, 
-    branch: str = None, 
-    target_folder: str = None, 
-    base_branch: str = "main",
-    acceptance_criteria: str = None,
-    complexity_score: int = 2
+    project_id: Project,
+    title: Annotated[str, "A few words that say what will be different"],
+    category: Annotated[str, f"Who should do it: {', '.join(CATEGORIES)}"],
+    description: Annotated[str, "Everything that somebody needs to know who has not read this conversation"] = "",
+    depends_on: Annotated[int | list[int], "Numbers of the tasks that have to be finished before"] = None,
+    repo_url: Repository = None,
+    branch: Annotated[str, "Branch for the change. Without it, the team chooses a name"] = None,
+    target_folder: Annotated[str, "Folder inside the repository, when the work belongs into one"] = None,
+    base_branch: Annotated[str, "Branch that the work starts from and goes back to"] = "main",
+    acceptance_criteria: Annotated[str, "How to tell that it is done, as things that can be checked"] = None,
+    complexity_score: Annotated[int, "From 1 (simple) to 5 (hard)"] = 2
 ) -> str:
     """
     Add a new task to the orchestrator queue.
@@ -103,7 +115,7 @@ async def create_task(
 
 
 @mcp.tool()
-async def get_project_context(project_id: str) -> str:
+async def get_project_context(project_id: Project) -> str:
     """
     Retrieve the shared project context, including architecture, progress logs, and handoff notes.
     """
@@ -115,10 +127,10 @@ async def get_project_context(project_id: str) -> str:
 
 @mcp.tool()
 async def update_project_context(
-    project_id: str, 
-    architecture: str = None, 
-    progress_log: str = None, 
-    handoff_notes: str = None
+    project_id: Project,
+    architecture: Annotated[str, "How the project is built. Replaces the old text"] = None,
+    progress_log: Annotated[str, "What was done so far. Replaces the old text"] = None,
+    handoff_notes: Annotated[str, "What the next one should know. Replaces the old text"] = None
 ) -> str:
     """
     Update specific fields in the shared project context. Only fields provided will be updated.
@@ -128,7 +140,7 @@ async def update_project_context(
 
 
 @mcp.tool()
-async def retry_waiting_tasks(project_id: str) -> str:
+async def retry_waiting_tasks(project_id: Project) -> str:
     """
     Checks all 'waiting_quota' tasks for a project and re-promotes them to 'ready'
     if quota or fallback tools have become available.
@@ -138,7 +150,11 @@ async def retry_waiting_tasks(project_id: str) -> str:
 
 
 @mcp.tool()
-async def list_tasks(project_id: str = "", status: str = "", limit: int = 50) -> str:
+async def list_tasks(
+    project_id: Annotated[str, "Only tasks of this project. Without it: of all projects"] = "",
+    status: Annotated[str, "Only tasks with this status, for example ready, in_progress, blocked, pending (waits for a person), done or failed"] = "",
+    limit: Annotated[int, "At most so many. When there are more, the oldest ones are left out"] = 50
+) -> str:
     """
     List tasks in the orchestrator board, optionally filtered by project_id and/or status.
     Returns a JSON list of tasks.
@@ -148,7 +164,11 @@ async def list_tasks(project_id: str = "", status: str = "", limit: int = 50) ->
 
 
 @mcp.tool()
-async def plan_feature(project_id: str, feature_description: str, repo_url: str = None) -> str:
+async def plan_feature(
+    project_id: Project,
+    feature_description: Annotated[str, "What should be built and why, in your own words"],
+    repo_url: Repository = None
+) -> str:
     """
     Use the AI Project Manager to decompose a vague feature request into a dependency-ordered task graph.
     The tasks are automatically added to the queue and returned as JSON.
@@ -162,7 +182,11 @@ async def plan_feature(project_id: str, feature_description: str, repo_url: str 
 
 
 @mcp.tool()
-async def escalate_to_pm(task_id: int, current_state: str, blocker_description: str) -> str:
+async def escalate_to_pm(
+    task_id: TaskId,
+    current_state: Annotated[str, "What you have done and tried so far"],
+    blocker_description: Annotated[str, "What exactly does not work, with the error message"]
+) -> str:
     """
     Escalate a blocked or confusing task to the AI Project Manager for a strategy pivot.
     Do this BEFORE asking the human user for help. The PM will provide a concrete unblocking strategy.
@@ -190,7 +214,7 @@ async def escalate_to_pm(task_id: int, current_state: str, blocker_description: 
 
 
 @mcp.tool()
-async def request_change(task_id: int, what: str) -> str:
+async def request_change(task_id: TaskId, what: Annotated[str, "What should be different, in plain words"]) -> str:
     """
     Send a result back to the team and say what should be different. Works while a task waits for a person, and after it failed.
     The team goes on with the same pull request.
