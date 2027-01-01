@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Optional
 from weakref import WeakValueDictionary
 
-from core import agents, context_manager, conventions, events, evidence, examiner, issues, pm_llm, progress, settings, team
+from core import agents, context_manager, conventions, events, evidence, examiner, issues, packages, pm_llm, progress, reached, settings, team
 from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, make_diff, parse_changes, parse_looks, read_text, write_files
 from core.git_agent import Checks, Conflict, GitAgent, GitHubError, MergeRefused, Moved, NothingChanged, PushedMeanwhile, Unreachable, slugify
 from core.isolation import work_folder
@@ -73,7 +73,7 @@ def _remove_workspace(path: str):
         func(p)
 
     try:
-        shutil.rmtree(path, onerror=make_writable_and_retry)
+        shutil.rmtree(path, onexc=make_writable_and_retry)
     except OSError as e:
         print(f"Swarm: Could not remove {path}: {e}")
 
@@ -142,6 +142,7 @@ class Run:
         self.failed: set[str] = set()                   # versions that failed their tests, so that nobody has the same one tested again
         self.helped = False                             # the test engineer was asked for a test that needs the change
         self.seen: dict = {}                            # what was checked of the version in the folder, for the pull request
+        self.watch: Optional[reached.Reached] = None    # which of its lines ran in the tests
         self.on_github = ""                             # the commit of the pull request that this run started from
         self.keep = False                               # that commit passed everything, so only something better may replace it
 
@@ -433,6 +434,9 @@ class Run:
         texts = [read_text(self.folder, f".github/workflows/{name}") or "" for name in os.listdir(folder)] if os.path.isdir(folder) else []
         return any("pull_request" in text or (re.search(r"\bpush\b", text) and "branches" not in text) for text in texts)
 
+    def new_packages(self) -> list[packages.Package]:
+        return packages.added(self.before, self.after, self.repo.texts if self.repo else {})
+
     def human_reasons(self) -> list[str]:
         """Changes that are never merged without a person, however good the review was."""
         reasons = []
@@ -445,6 +449,8 @@ class Run:
             reasons.append(f"it skips tests in {', '.join(off)}")
         if less := evidence.fewer_checks(self.before, self.after):
             reasons.append(f"older tests check less than before in {', '.join(less)}")
+        if new := self.new_packages():
+            reasons.append(f"it adds packages of other people: {', '.join(p.name for p in new)}")
         if self.requests:
             reasons.append("you asked for a change and should see the result")
         if self.task.repeat_id:
@@ -688,10 +694,18 @@ async def _judge(run: Run) -> bool:
     """Test and review exactly what is committed, then deliver it. True when the run is over, False when something has to be repaired."""
     more = run.attempt < MAX_ATTEMPTS
     diff, writer = make_diff(run.before, run.after), run.writer
-    passed, output = await verify_and_run_task_tests(run.folder, run.after, run.before)
+    known = await packages.look(run.new_packages())
+    if wrong := [m for k in known if (m := k.mistake())]:
+        await run.step("problem", "The change adds packages that are not installed here", "\n".join(wrong))
+        run.feedback, run.failing = "Nothing was tested yet, because of the packages that the change adds:\n" + "\n".join(f"- {w}" for w in wrong), True
+        await run.rejected("rejected")
+        return False
+    run.watch = reached.Reached(run.after)
+    passed, output = await verify_and_run_task_tests(run.folder, run.after, run.before, run.watch)
     await run.step("tests", f"Tests {'passed' if passed else 'failed'}", output)
     run.failing, run.seen = not passed, {"tests": (passed, output), "idle": output.endswith(PROVES_NOTHING),
-                                         "unsteady": passed and UNSTEADY_OLD in output[-3000:]}
+                                         "unsteady": passed and UNSTEADY_OLD in output[-3000:],
+                                         "packages": {"good": [k.package.name for k in known if not k.doubt()], "doubt": [d for k in known if (d := k.doubt())]}}
     if not passed:
         await run.rejected("tests_failed")
         run.failed.add(run.version())
@@ -713,10 +727,13 @@ async def _judge(run: Run) -> bool:
         return False
 
     run.seen["examined"] = EXAMINER
-    if run.seen["idle"] and not run.checks.get("passed") and more and not run.helped and run.specialist != "docs":
+    gaps, looked_at = run.seen["gaps"] = run.watch.gaps(run.before)
+    not_run = sum(b - a + 1 for parts in gaps.values() for a, b in parts)
+    idle = run.seen["idle"] and not run.checks.get("passed")
+    if (idle or not_run > max(4, looked_at // 2)) and more and not run.helped and run.specialist != "docs":
         # Nothing shows yet that the change does what it should. One test that fails without it is enough.
         run.helped, tests = True, dict(run.after)
-        await _add_tests(run, diff, writer.model.family, IDLE_TESTS)
+        await _add_tests(run, diff, writer.model.family, IDLE_TESTS if idle else UNREACHED_TESTS + reached.for_models(gaps, run.after))
         if run.after != tests:
             try:
                 await run.git.commit_changes(f"Task #{run.task.id}: a test that needs the change")
@@ -728,6 +745,9 @@ async def _judge(run: Run) -> bool:
     # Review by another family of models. A diff hides what is just outside of it, such as an import. Small files are shown in full as well.
     whole = "\n\n".join(f"=== {p} ===\n{text}" for p, text in run.after.items() if text is not None)
     change = f"{diff}\n\nThe changed files as they are now:\n{whole}" if len(diff) + len(whole) <= 12_000 else diff
+    if gaps:
+        change += (f"\n\nA program noticed that no test reached these new lines, so nobody has seen them work. Follow them step by step yourself:\n"
+                   f"{reached.for_models(gaps, run.after)}")
     if quiet := evidence.swallowed_errors(run.before, run.after):
         change += (f"\n\nA program noticed that this change catches every error and ignores it, in {', '.join(quiet)}. "
                    "That can hide a mistake. It is fine when the task asks for it or nothing can be done about the error.")
@@ -774,7 +794,7 @@ async def _question_own_tests(run: Run, output: str) -> str:
 async def _try(run: Run, language: str, code: str) -> tuple[bool, str, list[str]]:
     """Run checks that do not belong to the change against it."""
     path = examiner.PATHS[language]
-    return await run_checks(run.folder, path, conventions.loaded(run.folder, path, code, run.after))
+    return await run_checks(run.folder, path, conventions.loaded(run.folder, path, code, run.after), run.watch)
 
 
 async def _examine(run: Run) -> str:
@@ -892,6 +912,10 @@ async def _analyse(run: Run, diff: str) -> str:
 
 IDLE_TESTS = ("\n\nThe change already has tests, but they also pass without it, so they show nothing. Write one that fails on the old code and passes "
               "with the change: call what is new, or what was wrong before.")
+
+
+UNREACHED_TESTS = ("\n\nThe change already has tests, but most of the new lines never run in them. Write tests that reach the lines below. Work out every "
+                   "expected value from the words of the task, and not from the code, because the code may be wrong:\n")
 
 
 async def _add_tests(run: Run, diff: str, writer_family: str, note: str = "") -> None:

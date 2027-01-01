@@ -10,6 +10,7 @@ from core.models import TaskStatus
 from tests.local_github import LocalGitHub
 from tests.test_run import BAD, FIX, GOOD, YES, bench, change  # noqa: F401
 
+LOW = "```python tests/test_low.py\nfrom app import low\n\n\ndef test_low():\n    assert low([3, 1, 2]) == 1\n```"
 OLD = "def test_a():\n    assert f(1) == 1\n    assert f(2) == 2\n"
 
 
@@ -66,6 +67,26 @@ async def test_a_pull_request_shows_its_evidence(bench):
     assert task.status == TaskStatus.DONE
     body = LocalGitHub.pulls[1]["body"]
     assert "Tests: passed (2)" in body and "Review by another model: approved (test/gemini-1)" in body
+    assert "New lines of code that a test or a check reached: all 2" in body
+
+
+async def test_new_lines_that_no_test_reached_are_named(bench):
+    guard = GOOD.replace("    return a * b", "    if a is None:\n        raise ValueError('no number')\n    return a * b")
+    bench.play([guard])
+    assert (await bench.run()).status == TaskStatus.DONE
+    assert "- no test reached these new lines: `app.py` 7\n" in LocalGitHub.pulls[1]["body"].partition("**Look at this yourself**")[2] + "\n"
+    assert "app.py 7: raise ValueError('no number')" in bench.models.prompts["reviewer"][0]
+
+
+@pytest.mark.parametrize("tester, says", [(LOW, "reached: all 8"), ("No idea.", "no test reached these new lines: `app.py` 10–14")])
+async def test_when_most_new_lines_never_ran_the_test_engineer_steps_in_once(bench, tester, says):
+    more = "\n\n\ndef low(numbers):\n    best = None\n    for n in numbers:\n        if best is None or n < best:\n            best = n\n    return best"
+    bench.play([GOOD.replace("    return a * b", "    return a * b" + more)], tester=[tester])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    asked, = bench.models.prompts["tester"]
+    assert "most of the new lines never run" in asked and "app.py 11: for n in numbers:" in asked
+    assert says in LocalGitHub.pulls[1]["body"]
 
 
 async def test_a_skipped_test_has_to_run(bench):

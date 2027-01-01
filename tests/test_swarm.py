@@ -168,7 +168,7 @@ def commands(tmp_path, monkeypatch):
     """Two copies of a repository that needs a package. No command really runs, and each remembers how many ran at that moment."""
     seen, running = [], []
 
-    def run(cmd, cwd, timeout=None, write=()):
+    def run(cmd, cwd, timeout=None, write=(), watch=None):
         running.append(cmd)
         seen.append(("pip" if "pip" in cmd else "pytest", len(running)))
         time.sleep(0.05)

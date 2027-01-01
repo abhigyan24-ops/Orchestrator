@@ -165,6 +165,17 @@ def _python_packages(repo: str) -> Optional[str]:
         return None
 
 
+SETTLED = 7                      # days. When thieves take over a known package, that is mostly found within hours
+
+
+def _install(command: List[str], careful: List[str], repo: str, folder: str) -> Tuple[int, str]:
+    """Versions of the last days come into question only when the project asks for nothing else."""
+    code, out = execute_test_command([*command, *careful], cwd=repo, timeout=INSTALL_TIMEOUT, write=(folder,))
+    if code and re.search(r"No matching distribution|upload-time|ETARGET|ENOVERSIONS", out):
+        return execute_test_command(command, cwd=repo, timeout=INSTALL_TIMEOUT, write=(folder,))
+    return code, out
+
+
 def install_dependencies(repo: str) -> str:
     """Install what the project declares. Install scripts of packages do not run. Returns the error, or nothing."""
     if os.environ.get("SWARM_INSTALL_DEPS", "1") != "1":
@@ -174,9 +185,9 @@ def install_dependencies(repo: str) -> str:
         part = f"{packages}.{os.getpid()}.part"
         shutil.rmtree(part, ignore_errors=True)
         os.makedirs(part)
-        code, out = execute_test_command([
+        code, out = _install([
             sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary=:all:",
-            "--target", part, "-r", "requirements.txt"], cwd=repo, timeout=INSTALL_TIMEOUT, write=(part,))
+            "--target", part, "-r", "requirements.txt"], ["--uploaded-prior-to", f"P{SETTLED}D"], repo, part)
         if code != 0:
             shutil.rmtree(part, ignore_errors=True)
             return f"The packages in requirements.txt could not be installed:\n{out[-3000:]}"
@@ -195,8 +206,9 @@ def install_dependencies(repo: str) -> str:
         command = "ci" if os.path.exists(os.path.join(repo, "package-lock.json")) else "install"
         downloads = os.path.join(CACHE, "npm")
         os.makedirs(downloads, exist_ok=True)
-        code, out = execute_test_command(
-            ["npm", command, "--ignore-scripts", "--no-audit", "--no-fund", "--cache", downloads], cwd=repo, timeout=INSTALL_TIMEOUT, write=(downloads,))
+        before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - SETTLED * 86_400))
+        code, out = _install(["npm", command, "--ignore-scripts", "--no-audit", "--no-fund", "--cache", downloads],
+                             [f"--before={before}"] if command == "install" else [], repo, downloads)
         if code != 0:
             return f"npm {command} failed:\n{out[-3000:]}"
     return ""
@@ -252,17 +264,20 @@ def _give_up_first(pid: int) -> None:
         pass   # not Linux, or the command is over already
 
 
-def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None, write: Tuple[str, ...] = ()) -> Tuple[int, str]:
+def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None, write: Tuple[str, ...] = (), watch=None) -> Tuple[int, str]:
     """Run a command with a time limit. Returns its exit code, and what it printed. Besides its own folder and a temporary one,
-    it can only change what is in `write`."""
+    it can only change what is in `write`. `watch` learns which lines ran, see core/reached.py."""
     timeout = timeout or TEST_TIMEOUT
     temp = tempfile.mkdtemp(prefix=f"{os.path.basename(cwd)}.tmp.", dir=os.path.dirname(cwd))
     env = clean_env(cwd, temp)
+    read = [env["PYTHONPATH"]] if "PYTHONPATH" in env else []
+    if watch:
+        watch.begin(cwd, temp, env)
     # On Windows npm is npm.cmd, which only the full path finds.
     command = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     try:
         proc = subprocess.Popen(
-            separate(lock(command, [cwd, temp, *write], [env["PYTHONPATH"]] if "PYTHONPATH" in env else [])),
+            separate(lock(command, [cwd, temp, *write], read)),
             cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
     except OSError as e:
         shutil.rmtree(temp, ignore_errors=True)
@@ -280,8 +295,25 @@ def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None
         _end(proc)
     proc.wait()
     reader.join(5)   # a program that got away may still hold the pipe, and nobody waits for that one
+    if watch:
+        watch.end(cwd, temp)
     shutil.rmtree(temp, ignore_errors=True)
     return code, (output.text() + problem).strip()
+
+
+NOTE_SECONDS = 30                # a longer run is not repeated for the sake of notes
+
+
+def _tested(command: List[str], cwd: str, watch) -> Tuple[int, str]:
+    """Run a command of the tests, and let `watch` see which lines they reach. Python is as fast as ever while it takes notes. Node is not: a loop
+    can take three times as long, and a test that measures time would fail. So Node takes them in a second run, of which nothing else counts."""
+    if not watch or command[0] == sys.executable:
+        return execute_test_command(command, cwd=cwd, watch=watch)
+    start = time.monotonic()
+    code, out = execute_test_command(command, cwd=cwd)
+    if code == 0 and (time.monotonic() - start > NOTE_SECONDS or execute_test_command(command, cwd=cwd, watch=watch)[0] != 0):
+        watch.unsure = True
+    return code, out
 
 
 def node_problem(output: str, all_files: bool = True) -> str:
@@ -292,7 +324,7 @@ def node_problem(output: str, all_files: bool = True) -> str:
     return "No test ran." if all_files and re.search(r"^(?:#|ℹ) tests 0$", output, re.M) else ""
 
 
-def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None) -> Tuple[bool, str]:
+def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None, watch=None) -> Tuple[bool, str]:
     """
     Locates and executes all appropriate tests in the workspace.
     Enforces the zero-tolerance policy: ANY failure blocks the merge.
@@ -334,7 +366,7 @@ def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None) -> Tupl
             with open(pkg_json, "r", encoding="utf-8") as f:
                 content = f.read()
             if '"test"' in content and 'no test specified' not in content:
-                code, out = execute_test_command(["npm", "test"], cwd=workspace_dir)
+                code, out = _tested(["npm", "test"], workspace_dir, watch)
                 ran_npm = ran_any = True
                 all_outputs.append(f"=== npm test ===\n{out}")
                 problem = node_problem(out, all_files=False) if code == 0 else ""      # a script may run tests of several kinds
@@ -349,7 +381,7 @@ def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None) -> Tupl
     # 2. Run JavaScript tests directly when the project has no test script of its own
     if not ran_npm:
         for tf in (tf for tf in test_files if tf.endswith((".js", ".mjs", ".cjs"))):
-            code, out = execute_test_command(["node", "--test", "--test-reporter=tap", tf], cwd=workspace_dir)
+            code, out = _tested(["node", "--test", "--test-reporter=tap", tf], workspace_dir, watch)
             problem = node_problem(out) if code == 0 else ""
             all_outputs.append(f"=== node --test {tf} ===\n{out}" + (f"\n{problem}" if problem else ""))
             ran_any = True
@@ -359,7 +391,7 @@ def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None) -> Tupl
     # 3. Run Python tests. pytest also runs unittest classes, and it fails when it finds no test.
     py_tests = [tf for tf in test_files if tf.endswith(".py")]
     if py_tests:
-        code, out = execute_test_command([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *py_tests], cwd=workspace_dir)
+        code, out = _tested([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *py_tests], workspace_dir, watch)
         all_outputs.append(f"=== pytest ===\n{out}")
         ran_any = True
         if code != 0:
@@ -448,7 +480,7 @@ def _passes_without(copy: str, before: Dict[str, Optional[str]], after: Dict[str
     return run_test_suite(copy, tests)[0]
 
 
-def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
+def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], before: Optional[Dict[str, Optional[str]]] = None, watch=None) -> Tuple[bool, str]:
     """Run the tests in a copy without .git, so generated code cannot change what gets committed next."""
     with tempfile.TemporaryDirectory(prefix="orchestrator_qa_", dir=work_folder(), ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
@@ -471,7 +503,7 @@ def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[
             if not written_tests and not find_test_files_in_dir(copy):
                 synthesize_smoke_test_if_missing(copy, files_written)
         start = time.monotonic()
-        first = run_test_suite(copy)
+        first = run_test_suite(copy, watch=watch)
         if before is None or not files_written:
             return first
         return _run_steadily(workspace_dir, copy, before, files_written, first, time.monotonic() - start)
@@ -484,20 +516,20 @@ _healthy: deque[str] = deque(maxlen=50)      # commits whose tests passed
 
 
 def _in_turn(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], commit: str = "",
-             before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
+             before: Optional[Dict[str, Optional[str]]] = None, watch=None) -> Tuple[bool, str]:
     with _turn:                              # the time limits begin after this
         if commit in _healthy:
             return True, "The tests of this commit passed before."
-        passed, output = _run_in_copy(workspace_dir, files_written, before)
+        passed, output = _run_in_copy(workspace_dir, files_written, before, watch)
         if passed and commit:
             _healthy.append(commit)
         return passed, output
 
 
-async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str], before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
+async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str], before: Optional[Dict[str, Optional[str]]] = None, watch=None) -> Tuple[bool, str]:
     """Check the tests that a task wrote, then run the whole suite against its branch. With the texts from `before`, it also looks
     whether the new tests notice when the change is missing."""
-    return await asyncio.to_thread(_in_turn, workspace_dir, files_written, "", before)
+    return await asyncio.to_thread(_in_turn, workspace_dir, files_written, "", before, watch)
 
 
 def failed_tests(output: str) -> List[str]:
@@ -506,7 +538,7 @@ def failed_tests(output: str) -> List[str]:
     return list(dict.fromkeys(a or b.strip() for a, b in names if not b.strip().endswith((".js", ".cjs", ".mjs"))))
 
 
-def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
+def _run_one(workspace_dir: str, path: str, code: str, watch=None) -> Tuple[bool, str, List[str]]:
     with _turn, tempfile.TemporaryDirectory(prefix="orchestrator_qa_", dir=work_folder(), ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
         _copy(workspace_dir, copy)
@@ -518,15 +550,15 @@ def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[
             return False, problem, []
         command = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", path] if path.endswith(".py") else \
             ["node", "--test", "--test-reporter=tap", path]
-        exit_code, output = execute_test_command(command, cwd=copy)
+        exit_code, output = _tested(command, copy, watch)
     passed = exit_code == 0 and not (path.endswith((".js", ".mjs", ".cjs")) and node_problem(output))
     return passed, output, failed_tests(output)
 
 
-async def run_checks(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
+async def run_checks(workspace_dir: str, path: str, code: str, watch=None) -> Tuple[bool, str, List[str]]:
     """Run one file of checks that does not belong to the change. Returns whether all passed, the output, and the names of the failed ones.
     There are no names when the file could not run at all."""
-    return await asyncio.to_thread(_run_one, workspace_dir, path, code)
+    return await asyncio.to_thread(_run_one, workspace_dir, path, code, watch)
 
 
 async def check_default_branch(workspace_dir: str, commit: str = "") -> Tuple[bool, str]:

@@ -7,6 +7,7 @@ import ast
 import re
 from typing import Optional
 
+from core import reached
 from core.qa_runner import is_test_file
 
 JS = (".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx")
@@ -82,6 +83,15 @@ def report(seen: dict, checks: dict, attempt: int, before: dict[str, Optional[st
             rows.append(f"- {name}: {text}")
         elif none:
             missing.append(none)
+    new = seen.get("packages") or {}
+    if new.get("good"):
+        rows.append(f"- New packages: {', '.join(f'`{n}`' for n in new['good'])}. A program found them on the public lists, with no known weakness")
+    missing += new.get("doubt") or []
+    gaps, looked_at = seen.get("gaps") or ({}, 0)
+    if gaps:
+        missing.append(f"no test reached these new lines: {reached.in_words(gaps)}")
+    elif looked_at:
+        rows.append(f"- New lines of code that a test or a check reached: all {looked_at}" if looked_at > 1 else "- A test or a check reached the new line of code")
     if seen.get("idle"):
         missing.append("the new tests also pass without the change, so they do not show that it works")
     if seen.get("unsteady"):
@@ -91,4 +101,4 @@ def report(seen: dict, checks: dict, attempt: int, before: dict[str, Optional[st
         if files:
             missing.append(f"{what} in {', '.join(f'`{f}`' for f in files)}")
     rows.append(f"- Versions written: {max(attempt, 1)}")
-    return "**What was checked**\n" + "\n".join(rows) + (f"\n\n**Look at this yourself**\n" + "\n".join(f"- {m}" for m in missing) if missing else "")
+    return "**What was checked**\n" + "\n".join(rows) + ("\n\n**Look at this yourself**\n" + "\n".join(f"- {m}" for m in missing) if missing else "")

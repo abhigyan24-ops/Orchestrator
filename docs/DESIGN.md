@@ -91,7 +91,7 @@ claim the task ─ clone ─ check that the branch is healthy
 
 There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to a different model first. After that the task stops and shows what went wrong.
 
-**The examiner.** The writer's own tests share the writer's mistakes, and a reviewer who reads wrong code tends to believe it. So a model that sees only the task and the project as it was before writes a few small checks ([core/examiner.py](../core/examiner.py)). Such checks can be wrong as well, mostly in their expected value. A failed one counts only when an arbiter, which does not see the change either, names the sentence of the task that demands it, and that sentence has to be in the task word for word. Only an error like `AttributeError` counts without the arbiter, because no task demands one. The checks are written once, run again after every repair, and do not become part of the change. `SWARM_EXAMINER=0` turns this off.
+**The examiner.** The writer's own tests share the writer's mistakes, and a reviewer who reads wrong code tends to believe it. So a model that sees only the task and the project as it was before lists all rules of the task and writes up to 15 small checks ([core/examiner.py](../core/examiner.py)). How it is asked was [measured with planted mistakes](RESEARCH.md#the-words-for-the-examiner-measured-on-their-own). Such checks can be wrong as well, mostly in their expected value. A failed one counts only when an arbiter, which does not see the change either, names the sentence of the task that demands it, and that sentence has to be in the task word for word. Only an error like `AttributeError` counts without the arbiter, because no task demands one. The checks are written once, run again after every repair, and do not become part of the change. `SWARM_EXAMINER=0` turns this off.
 
 **The writer's own tests are no judge.** When only new tests of the change fail, the arbiter compares them with the task first. If the task has no sentence that demands what they expect, the bug fixer is told to correct the tests. Otherwise correct code would be bent until it fits a wrong test.
 
@@ -105,6 +105,10 @@ There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to 
 
 **Tests that prove nothing.** When everything passes, the new tests also run on the code from before the change. If they pass there too, they do not show that the change works. Then they do not count as tests of it, and when no independent check passed either, the test engineer is asked once for a test that fails without the change.
 
+**Lines that nobody ran.** Tests can be green because nobody tried the new part. So while they run, Python and Node write down which lines they came through ([core/reached.py](../core/reached.py)). The pull request names the new lines that no test reached. The reviewer gets them as well, with the request to follow them step by step. When most of the new lines never ran, the test engineer is asked once for tests that reach them. Nothing has to be installed in the project for that. Python tests got about 13% slower in a trial. Node gets a second run for it, because taking notes can more than double the time of a loop, and a test that measures time would fail. When the notes cannot be read, the pull request claims nothing.
+
+**New packages.** Models sometimes invent the name of a package, and thieves register such names. So before anything is installed, a program asks the public lists about each package that a change adds ([core/packages.py](../core/packages.py)): PyPI or npm, [deps.dev](https://deps.dev) and [OSV](https://osv.dev). One that does not exist, is known as malware, is younger than 30 days or comes from an address of its own is refused, and so is a version with a known weakness when a newer one has none. Versions of the last 7 days are left out as long as an older one fits. Only the name and the version of a package leave the server.
+
 **Unsteady tests.** New tests run twice, each time with fresh files. If the second run fails, the bug fixer hears that they depend on time, chance or order. When only older tests fail, everything runs a second time. If it passes then, nobody can say whether the change is the reason, so a person decides. Neither happens when the first run took longer than a minute.
 
 **What the pull request says.** It lists the tests, the independent checks, the reviews and how many versions were written. Below that, under "Look at this yourself", stands what nobody checked.
@@ -116,6 +120,7 @@ A person decides in these cases, even if everything passed:
 - an older test failed and then passed on the same code
 - most of the independent checks fail, although the arbiter thinks that the checks are wrong
 - no second model family was available for the review, also after waiting for one
+- the change adds packages of other people
 - the change deletes a test file, skips tests, makes an older test file check less, or touches `.github`
 - the change is too long for the reviewer to see all of it
 - somebody asked for a change, and should see the result
