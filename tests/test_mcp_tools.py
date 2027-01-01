@@ -16,9 +16,9 @@ async def test_every_tool_and_every_value_is_explained():
         tools = await client.list_tools()
     assert len(tools) == 12
     for tool in tools:
-        values = tool.inputSchema["properties"]
+        values = tool.input_schema["properties"]
         assert len(tool.description) > 50 and not [name for name, v in values.items() if len(v.get("description", "")) < 10], tool.name
-    create = next(t for t in tools if t.name == "create_task").inputSchema
+    create = next(t for t in tools if t.name == "create_task").input_schema
     assert "testing" in create["properties"]["category"]["description"] and set(create["required"]) == {"project_id", "title", "category"}
 
 
