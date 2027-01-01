@@ -788,7 +788,7 @@ async function drawKeys() {
             h('div', { class: 'tools' }, h('button', { onclick: () => keyForm({ name: 'GitHub PAT', label: 'GitHub' }, github) }, github.length ? 'Replace token' : 'Add token'),
                 link('https://github.com/settings/personal-access-tokens/new', 'Create a token')))),
         h('div', { class: 'heading' }, h('h2', {}, 'Keys for the models'),
-            h('p', {}, 'Every provider here has free models. The more keys the team has, the longer the free quota lasts. Keys are stored encrypted and never shown again.')),
+            h('p', {}, 'Every provider here has free models. The more keys the team has, the longer the free quota lasts. Each key is tested before it is saved, stored encrypted and never shown again.')),
         h('p', { class: 'warning' }, 'Some free plans may use what you send to train their models. Read the terms of a provider before you use it on private code.'),
         h('ul', { class: 'panel' }, providers.filter(p => p.name !== 'ollama' || p.models.length).map(p => {
             const mine = keys.filter(k => k.tool_name === p.name);
@@ -910,9 +910,9 @@ function keyForm(provider, old) {
         field('account_label', 'Name for this key', { required: true, value: provider ? 'main' : '' }),
         field('api_key', 'Key', { type: 'password', required: true, autocomplete: 'off' })],
     'Save key', async data => {
-        await post('/credentials', { tool_name: provider?.name, ...data });
+        const { message } = await post('/credentials', { tool_name: provider?.name, ...data });
         for (const k of old.filter(k => k.account_label !== data.account_label)) await api(`/credentials/${k.id}`, { method: 'DELETE' });
-        toast('Key saved.');
+        toast(message);
         await draw();
     });
 }

@@ -5,7 +5,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from bench import board as scoreboard
 from db.connection import get_connection
-from core import agents, context_manager, events, issues, planner, plans, pm_llm, recording, repeats, results, settings, team, together
+from core import agents, context_manager, events, issues, key_check, planner, plans, pm_llm, recording, repeats, results, settings, team, together
 from core.git_agent import Conflict, GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
@@ -90,8 +90,12 @@ async def get_credentials():
 
 @router.post("/credentials")
 async def add_credential(cred: CredentialCreate):
-    """Add a new API credential."""
-    encrypted_key = encrypt_key(cred.api_key)
+    """Add a new API credential. Its provider is asked first, and a key that it refuses is not saved."""
+    try:
+        key, said = await key_check.check(cred.tool_name, cred.api_key)
+    except key_check.Refused as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    encrypted_key = encrypt_key(key)
     async with get_connection() as conn:
         try:
             await conn.execute(
@@ -106,7 +110,7 @@ async def add_credential(cred: CredentialCreate):
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
     await model_router.ready(force=True)
-    return {"status": "success", "message": f"Credential for {cred.tool_name} added successfully."}
+    return {"status": "success", "message": said or "Key saved."}
 
 
 @router.delete("/credentials/{cred_id}")

@@ -247,6 +247,7 @@ core/sentinel.py            Reviews, stalled tasks, common causes, alerts
 core/events.py              History of a task, signal for live updates
 core/quota_tracker.py       Used-up quotas of coding tools
 core/credential_manager.py  Encrypted keys
+core/key_check.py           Asks the provider about a key before it is saved
 core/context_manager.py     Shared project notes
 api/                        REST API and the read-only status page
 mcp_server/                 MCP tools and token check
