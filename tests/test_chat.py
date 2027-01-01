@@ -68,6 +68,8 @@ async def test_ollama():
 
 @pytest.mark.parametrize("content,text", [
     ("<think>\n```python app.py\nno\n```\n</think>\n\nyes", "\n\nyes"), ("<think>I never stop", ""), ("x = '<think>a</think>'", "x = '<think>a</think>'"), (None, ""),
+    ("We need it. Maybe:\n```python app.py\nno\n```\nGood.</think>\nyes", "\nyes"), ("Let's answer.<|think:end|>```python app.py\nyes\n```", "```python app.py\nyes\n```"),
+    ("hm<|channel|>final<|message|>yes", "yes"), ("all said</think>\n ", "all said</think>\n "), ('END = "</think>"  # the sign', 'END = "</think>"  # the sign'), ("`</think>` ends it", "`</think>` ends it"),
     ([{"type": "thinking", "thinking": [{"type": "text", "text": "hm"}]}, {"type": "text", "text": "yes"}], "yes")])
 async def test_thoughts_are_no_answer(content, text):
     _, answer = await talk(reply={"choices": [{"finish_reason": None, "message": {"content": content}}]})

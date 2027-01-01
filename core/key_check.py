@@ -14,6 +14,7 @@ ASK = {
     "mistral": ("Mistral", "https://api.mistral.ai/v1/models"),
     "nvidia": ("NVIDIA", "https://integrate.api.nvidia.com/v1"),
     "sambanova": ("SambaNova", "https://api.sambanova.ai/v1"),
+    "zai": ("Z.ai", "https://api.z.ai/api/paas/v4/models"),
     "github pat": ("GitHub", "https://api.github.com/user"),
 }
 BY_QUESTION = ("nvidia", "sambanova")     # only a question to a model shows whether the key works

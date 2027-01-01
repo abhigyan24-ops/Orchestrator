@@ -60,9 +60,16 @@ def test_only_free_text_models_are_used():
         {"name": "models/gemini-3-flash", "inputTokenLimit": 5, "supportedGenerationMethods": ["generateContent"]},
         {"name": "models/gemini-3.1-pro-preview", "supportedGenerationMethods": ["generateContent"]},
         {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-helium", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-4-carbon", "supportedGenerationMethods": ["generateContent"]},          # costs money
+        {"name": "models/gemini-5-new", "supportedGenerationMethods": ["generateContent"]},             # nobody knows yet
+        {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},         # answers as 3.5 Flash-Lite since December 2026
         {"name": "models/embedding-1", "supportedGenerationMethods": ["embedContent"]},
     ]}
-    assert parse_model_list("gemini", gemini) == [Model("gemini", "gemini-3-flash", 5)]
+    assert parse_model_list("gemini", gemini) == [Model("gemini", "gemini-3-flash", 5), Model("gemini", "gemini-helium")]
+    assert parse_model_list("zai", {"data": [{"id": "glm-5.3"}, {"id": "GLM-4.7-Flash"}, {"id": "glm-4.7-flashx"}, {"id": "glm-5.3-flash"}]}) == [Model("zai", "GLM-4.7-Flash")]
+    order = ["gemini-helium", "z-ai/glm-5.3:free", "gemini-4-hydrogen", "gemini-3.8-flash", "glm-4.7-flash", "gemini-3.5-flash-lite", "never-heard-of-it"]
+    assert sorted(reversed(order), key=router_module.strength, reverse=True) == order
     assert router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-embed-8b") and not router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-lightning-30b-a3b")
 
 

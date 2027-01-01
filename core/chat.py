@@ -1,6 +1,6 @@
 """One request to one model, in the format of its provider. Which model gets it is decided in core/router.py.
 
-Groq, OpenRouter, Mistral, NVIDIA and SambaNova speak the format of OpenAI. Gemini and Ollama have their own.
+Groq, OpenRouter, Mistral, NVIDIA, SambaNova and Z.ai speak the format of OpenAI. Gemini and Ollama have their own.
 The library LiteLLM did this until January 2027. It needed more than half of the server's memory, and it saw every key: in March 2026
 somebody had published two versions of it that steal keys. Less than a hundred lines are easier to trust.
 """
@@ -15,6 +15,8 @@ from core import key_check
 
 # Thoughts that a model writes in front of its answer. When only those are there, it has not answered.
 THOUGHTS = re.compile(r"^\s*<(think|thinking)>.*?(?:</\1>|\Z)", re.S)
+# Some providers swallow the beginning, and only the sign at the end is left. In code such a sign stands between quotes or brackets.
+THOUGHTS_END = re.compile(r"""(?<!["'`(|\\/])(?:</think(?:ing)?>|<\|think:end\|>|◁/think▷|\[/THINK\]|<\|channel\|>final<\|message\|>)(?!["')|\\])""")
 TOO_LONG = re.compile(
     r"request too large|maximum context l|context_length_exceeded|exceeds? (?:the )?(?:context|maximum number of tokens|available context)|"
     r"longer than the model's context|prompt is too long|reduce the length of the (?:messages|input)", re.I)
@@ -37,8 +39,8 @@ class Refused(Exception):
 
 
 def sign(provider: str, key: str) -> dict:
-    """The header that carries the key."""
-    return {} if provider == "ollama" else {"x-goog-api-key": key} if provider == "gemini" else {"Authorization": f"Bearer {key}"}
+    """The header that carries the key. Ollama needs none, and a few other servers answer without one."""
+    return {} if provider == "ollama" or not key else {"x-goog-api-key": key} if provider == "gemini" else {"Authorization": f"Bearer {key}"}
 
 
 async def complete(provider: str, url: str, key: str, model: str, messages: list[dict], seconds: float,
@@ -68,8 +70,13 @@ async def complete(provider: str, url: str, key: str, model: str, messages: list
             status = 401
         raise Refused(status, text.replace(key, "…")[:4000] if len(key) > 8 else text[:4000], wait)
     answer = _answer(provider, data)
-    answer.text = THOUGHTS.sub("", answer.text)
+    answer.text = without_thoughts(answer.text)
     return answer
+
+
+def without_thoughts(text: str) -> str:
+    text = THOUGHTS.sub("", text)
+    return text[end.end():] if (end := THOUGHTS_END.search(text)) and text[end.end():].strip() else text
 
 
 def _question(provider: str, model: str, messages: list[dict], max_tokens: int, as_json: bool, context: int) -> tuple[str, dict]:

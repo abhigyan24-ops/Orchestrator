@@ -77,6 +77,8 @@ def _providers() -> list[Provider]:
         # 20 requests a day per model: a good reviewer or a last resort.
         Provider("sambanova", "SambaNova", ("SAMBANOVA_API_KEY",), ("SAMBANOVA_PM_MODEL",),
                  "https://cloud.sambanova.ai/apis", daily=20, base_url="https://api.sambanova.ai/v1"),
+        # Its small Flash models are free, one request at a time. The others cost money.
+        Provider("zai", "Z.ai", ("ZAI_API_KEY",), ("ZAI_PM_MODEL",), "https://z.ai/manage-apikey/apikey-list", base_url="https://api.z.ai/api/paas/v4"),
         Provider("ollama", "Ollama (this computer)", (), ("PRIMARY_PM_MODEL", "PRIMARY_SENTINEL_MODEL"),
                  "https://ollama.com/download"),
     ]
@@ -84,7 +86,8 @@ def _providers() -> list[Provider]:
 
 # Starting guesses only, from 1 to 10. They decide the order until there are results to go by.
 STRENGTH = [
-    (r"gemini.*pro|glm|kimi", 9), (r"gemini.*flash-lite", 6), (r"gemini.*flash", 8.5), (r"nemotron.*ultra", 8.5),
+    (r"gemini.*helium", 9.5), (r"glm-4\.\d-flash", 7), (r"gemini.*(?:pro|hydrogen)|glm|kimi", 9), (r"gemini.*flash-lite", 6),
+    (r"gemini.*flash|nemotron.*ultra|intellect", 8.5), (r"nemotron.*lightning", 6), (r"particle", 7.5),
     (r"gpt-oss-120b|deepseek|mistral-large|devstral|codestral|qwen[34]|minimax", 8), (r"mistral-medium|nemotron|step-", 7),
     (r"gpt-oss|gemma|mistral-small|qwen", 6),
 ]
@@ -158,7 +161,7 @@ class Router:
         keys = {}
         for row in rows:
             name = {"google": "gemini", "google gemini": "gemini"}.get(row["name"], row["name"])
-            if name in ("groq", "gemini", "openrouter", "mistral", "nvidia", "sambanova"):
+            if name in {p.name for p in _providers()} - {"ollama"}:
                 try:
                     keys[name] = key_check.clean(decrypt_key(row["api_key"]))
                 except Exception:
@@ -441,13 +444,17 @@ def parse_model_list(provider: str, data: dict) -> list[Model]:
             Model("gemini", m["name"].removeprefix("models/"), m.get("inputTokenLimit") or 32_000)
             for m in data.get("models", [])
             if "generateContent" in m.get("supportedGenerationMethods", []) and m["name"].startswith("models/gemini")
-            # The pro models have a free limit of 0. The other two are second names for models that are in the list anyway.
-            and not re.search(r"-pro\b|-latest$|customtools", m["name"])
+            # Only what is free in Google's price list (January 2027). Carbon, Neon and Pro are not, and a key with billing would pay for them.
+            and re.search(r"flash|hydrogen|helium", m["name"])
+            # These are second names for models that are in the list anyway.
+            and not re.search(r"-pro\b|-latest$|customtools|gemini-2\.5-flash$", m["name"])
         ]
     models = []
     for m in data.get("data", []):
         if provider == "openrouter" and (not m["id"].endswith(":free") or m["id"].startswith("~")):
             continue   # never a paid model, and no aliases of models that are in the list anyway
+        if provider == "zai" and not re.fullmatch(r"glm-4\.\d-flash", m["id"].lower()):
+            continue
         if provider == "mistral" and not (m.get("capabilities") or {}).get("completion_chat", True):
             continue
         context = m.get("context_length") or m.get("context_window") or m.get("max_context_length") or 32_000
