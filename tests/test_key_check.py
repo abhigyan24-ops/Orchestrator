@@ -1,13 +1,14 @@
 """A key is tested before it is saved, and the page says what is wrong. The providers are played by a small server of our own."""
-import httpx
-import pytest
 import asyncio
 
+import aiohttp
+import httpx
+import pytest
 from aiohttp import web
 
 from core import key_check
 from core.encryption import decrypt_key, encrypt_key
-from core.router import Router, router as model_router
+from core.router import KNOWN_FREE, Provider, Router, router as model_router
 from db.connection import get_connection
 
 DOOR = "<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title><style>p { color: red }</style></head><body><p>Sorry, you have been&nbsp;blocked</p><script>x()</script>{}</body></html>"
@@ -17,7 +18,7 @@ GOOD = "good-key-with-a-usual-length-1234"
 @pytest.fixture
 async def provider(monkeypatch):
     """Accepts only the key GOOD. Lists its models to anybody, as some providers do."""
-    answer = {"status": 200, "door": False, "asked": [], "hangs": (), "models": ["big", "small-embed", "closed-mini", "quick-mini"], "text": None}
+    answer = {"status": 200, "door": False, "asked": [], "hangs": (), "models": ["big", "small-embed", "closed-mini", "quick-mini"], "text": None, "says": {}, "questions": []}
 
     async def handle(request):
         answer["asked"].append(request.headers["User-Agent"])
@@ -29,8 +30,12 @@ async def provider(monkeypatch):
         if key != GOOD:
             return web.json_response({"error": {"message": f"Invalid key {key}"}}, status=400 if "x-goog-api-key" in request.headers else 401)
         model = (await request.json())["model"] if request.method == "POST" else ""
+        answer["questions"].append(model)
         if model in answer["hangs"]:
             await asyncio.sleep(2)
+        if model in answer["says"]:
+            status, text = answer["says"][model]
+            return web.json_response({"error": {"code": "0", "message": text}}, status=status)
         if model == "closed-mini":
             return web.json_response({"detail": "Not for this account"}, status=403)
         return web.json_response({"error": {"message": answer["text"]}} if answer["text"] else {}, status=answer["status"])
@@ -95,6 +100,32 @@ async def test_a_model_that_hangs_does_not_hide_the_answer(provider, monkeypatch
     assert (await key_check.ask("nvidia", GOOD))[0] == "wrong", "every model that could be asked refuses it"
 
 
+BROKE, GONE = (429, "Insufficient balance or no resource package. Please recharge."), (400, "Unknown Model, please check the model code.")
+NEW, OLD = (m.name for m in KNOWN_FREE["zai"])
+
+
+@pytest.mark.parametrize("says,hangs,kind", [
+    ({}, (), "good"), ({OLD: BROKE}, (), "good"), ({OLD: GONE}, (), "good"), ({OLD: BROKE}, (NEW,), "unknown"),
+    ({OLD: BROKE, NEW: BROKE}, (), "unpaid"), ({OLD: GONE, NEW: BROKE}, (), "unpaid"), ({OLD: GONE, NEW: GONE}, (), "unknown")])
+async def test_zai_is_asked_for_its_free_models_only(provider, monkeypatch, says, hangs, kind):
+    """One of them may cost money one day, or be gone. That says nothing about the other, and a busy one is not a dead one."""
+    monkeypatch.setattr(key_check, "SECONDS", 1)
+    provider["says"], provider["hangs"] = says, hangs
+    found, said = await key_check.ask("zai", GOOD)
+    assert found == kind and sorted(provider["questions"]) == [OLD, NEW]
+    assert found != "unpaid" or "“429 Insufficient balance" in said
+
+
+@pytest.mark.parametrize("key,status,names", [(GOOD, 200, [NEW, OLD]), (GOOD, 404, [NEW, OLD]), ("wrong", 200, [])])
+async def test_free_models_that_the_list_does_not_name(provider, key, status, names):
+    """What is in Z.ai's own list costs money. It is only asked for because it refuses a wrong key."""
+    provider["status"] = status
+    p = Provider("zai", "Z.ai", (), (), "", key=key, base_url=key_check.ASK["mistral"][1])
+    async with aiohttp.ClientSession(headers=key_check.WHO) as session:
+        await Router()._discover(session, p)
+    assert [m.name for m in p.models] == names and bool(p.problem) == (not names)
+
+
 @pytest.mark.parametrize("status", [402, 403])
 async def test_a_key_that_first_wants_money_is_said_and_left_out(provider, status):
     provider["status"], provider["text"] = status, "A payment method is required. Add one at https://example.com/billing to continue."
@@ -145,7 +176,7 @@ async def test_the_page_shows_only_the_end_of_a_key(provider, page):
 
 
 async def test_a_saved_key_can_be_tested_again(provider, page):
-    from core.router import KEY_REFUSED, UNPAID, Model, Provider
+    from core.router import KEY_REFUSED, UNPAID, Model
     mistral = Provider("mistral", "Mistral", (), (), "", key=GOOD, models=[Model("mistral", "devstral")])
     model_router.providers["mistral"] = mistral
 
@@ -179,8 +210,6 @@ async def test_what_the_page_shows_is_what_the_team_uses(db_pool):
 
 @pytest.mark.parametrize("door,problem", [(True, "it turns this server away before it looks at the key (403 Attention"), (False, "the key was refused (401 Invalid key …).")])
 async def test_the_list_of_models_says_which_of_both_it_is(provider, monkeypatch, door, problem):
-    import aiohttp
-    from core.router import Provider
     provider["door"] = door
     p = Provider("nvidia", "NVIDIA", (), (), "", key="wrong", base_url=key_check.ASK["mistral"][1])
     async with aiohttp.ClientSession(headers=key_check.WHO) as session:

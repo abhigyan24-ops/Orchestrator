@@ -6,7 +6,7 @@ import re
 
 import aiohttp
 
-# Where a wrong key is refused. OpenRouter, NVIDIA and SambaNova show their list of models to anybody.
+# Where a wrong key is refused. OpenRouter, NVIDIA and SambaNova show their list of models to anybody, and Z.ai's does not name its free ones.
 ASK = {
     "groq": ("Groq", "https://api.groq.com/openai/v1/models"),
     "gemini": ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/models"),
@@ -14,13 +14,14 @@ ASK = {
     "mistral": ("Mistral", "https://api.mistral.ai/v1/models"),
     "nvidia": ("NVIDIA", "https://integrate.api.nvidia.com/v1"),
     "sambanova": ("SambaNova", "https://api.sambanova.ai/v1"),
-    "zai": ("Z.ai", "https://api.z.ai/api/paas/v4/models"),
+    "zai": ("Z.ai", "https://api.z.ai/api/paas/v4"),
     "github pat": ("GitHub", "https://api.github.com/user"),
 }
-BY_QUESTION = ("nvidia", "sambanova")     # only a question to a model shows whether the key works
+BY_QUESTION = ("nvidia", "sambanova", "zai")     # only a question to a model shows whether the key works
 MODELS_ASKED = 4                          # at the same time. Free models can hang, or be closed to an account
 SECONDS = 20
-PAYMENT = re.compile(r"payment method|(?:insufficient|not enough) (?:credit|balance|funds)|add (?:more )?credits", re.I)
+NO_MONEY = re.compile(r"(?:insufficient|not enough) (?:credit|balance|funds)", re.I)
+PAYMENT = re.compile(rf"payment method|{NO_MONEY.pattern}|add (?:more )?credits", re.I)
 WHO = {"User-Agent": "orchestrator/1.0"}  # some providers turn away programs that do not say what they are
 
 
@@ -53,10 +54,10 @@ def verdict(name: str, status: int, text: str) -> str:
     "blocked" when its front door turned this server away before that: such an answer is a web page and not JSON,
     and it says nothing about the key. Otherwise "unknown".
     """
+    if status == 402 or (status in (400, 401, 403) and PAYMENT.search(text)) or (status == 429 and NO_MONEY.search(text)):
+        return "unpaid"
     if status in (200, 429):              # a used-up quota belongs to a key that is accepted
         return "good"
-    if status == 402 or (status in (400, 401, 403) and PAYMENT.search(text)):
-        return "unpaid"
     if status not in (401, 403) and not (name == "gemini" and status == 400):
         return "unknown"
     try:
@@ -109,27 +110,30 @@ async def _ask(name: str, url: str, key: str) -> tuple[int, str]:
         if name not in BY_QUESTION:
             async with session.get(url) as r:
                 return r.status, await r.text()
-        from core.router import NOT_FOR_CODE
-        async with session.get(f"{url}/models") as r:
-            if r.status != 200:
-                return r.status, await r.text()
-            models = [m["id"] for m in (await r.json())["data"] if not NOT_FOR_CODE.search(m["id"])]
+        from core.router import KNOWN_FREE, NOT_FOR_CODE
+        if name in KNOWN_FREE:
+            models = [m.name for m in KNOWN_FREE[name]]     # never a model that costs money
+        else:
+            async with session.get(f"{url}/models") as r:
+                if r.status != 200:
+                    return r.status, await r.text()
+                models = [m["id"] for m in (await r.json())["data"] if not NOT_FOR_CODE.search(m["id"])]
 
         async def say_hi(model: str) -> tuple[int, str]:
             async with session.post(f"{url}/chat/completions", json={"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]}) as r:
                 return r.status, await r.text()
         small = sorted(models, key=lambda m: not re.search(r"flash|lightning|lite|mini|small|nano|4b|8b", m, re.I))      # they answer fastest
-        calls, unclear = [asyncio.create_task(say_hi(m)) for m in small[:MODELS_ASKED]], []
+        calls, no = [asyncio.create_task(say_hi(m)) for m in small[:MODELS_ASKED]], []
         try:
             for call in asyncio.as_completed(calls, timeout=SECONDS):
                 try:
                     status, text = await call
                 except aiohttp.ClientError:
                     continue
-                if status == 401 or verdict(name, status, text) in ("good", "unpaid", "blocked"):
+                if status == 401 or verdict(name, status, text) in ("good", "blocked"):
                     return status, text
-                unclear.append((status, text))              # this model may only be switched off, or closed to this account
+                no.append((status, text))                   # this model may only be switched off, cost money, or be closed to this account
         finally:
             for call in calls:
                 call.cancel()
-        return unclear[0]                                   # all of them said no. A LookupError when none could be reached
+        return min(no, key=lambda n: verdict(name, *n) != "unpaid")      # all of them said no. A ValueError when none could be reached

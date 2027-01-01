@@ -4,6 +4,7 @@ import functools
 import importlib.metadata
 import ipaddress
 import os
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from mcp_server import auth
 OSV = "https://api.osv.dev/v1/querybatch"     # the public list of weak packages. It is told names and versions, nothing else
 DAY = 24 * 3600
 SHORT_PASSWORD = 12
+KNOCK_SECONDS = 5
 _weak: tuple[float, list[str]] = (0.0, [])    # when the packages were checked, and which of them have a known weakness
 
 
@@ -67,9 +69,21 @@ def _github(token: str) -> dict:
     return _item("look", title, "It opens every repository of your account. Create a fine-grained token for only the repositories the team works on, and replace this one.")
 
 
-def _ollama() -> dict | None:
-    """A model on your own computer is often reached through a tunnel, and a tunnel is open to everybody."""
-    address = urlsplit(os.environ.get("PRIMARY_PM_URL", "").strip())
+async def _stranger_gets(url: str) -> str:
+    """What somebody without a password gets who asks Ollama there for its models: "models", "refused" or "nothing"."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=KNOCK_SECONDS), headers=key_check.WHO) as session:
+            async with session.get(f"{url}/api/tags") as r:
+                if r.status in (401, 403, 407):
+                    return "refused"
+                return "models" if re.match(rb'\s*{\s*"models"', await r.content.read(100)) else "nothing"     # a closed tunnel shows a web page
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return "nothing"
+
+
+async def _ollama() -> dict | None:
+    """A model on your own computer is often reached through a tunnel, and a tunnel is open to everybody. So this knocks there like a stranger."""
+    title, address = "Ollama on your computer", urlsplit(re.sub(r"/(v1/?)?$", "", os.environ.get("PRIMARY_PM_URL", "").strip()))
     host = address.hostname or ""
     try:
         at_home = not ipaddress.ip_address(host).is_global
@@ -77,9 +91,14 @@ def _ollama() -> dict | None:
         at_home = "." not in host or host.endswith((".local", ".internal"))
     if at_home:
         return None
-    if address.password:
-        return _item("good", "Ollama on your computer", "Its address on the internet has a password.")
-    return _item("look", "Ollama on your computer", "Whoever knows its address on the internet can use your computer's models while the tunnel is open. Close it when you do not need it, or give it a password and write that into PRIMARY_PM_URL: https://name:password@address")
+    found = await _stranger_gets(address._replace(netloc=address.netloc.rpartition("@")[2]).geturl())
+    if found == "models":
+        return _item("bad", title, "Whoever knows its address on the internet can use your computer's models right now. Close the tunnel when you do not need it, "
+                                   "or give it a password and write that into PRIMARY_PM_URL: https://name:password@address")
+    if found == "refused":
+        return _item("good", title, "Its address on the internet turns strangers away.")
+    return _item("good", title, "Its address on the internet does not answer, so nobody can use your computer's models right now. "
+                                "If you do not need it any more, delete PRIMARY_PM_URL in the server settings.")
 
 
 async def _merges() -> dict:
@@ -117,6 +136,6 @@ async def _packages() -> dict:
 
 async def overview(github_token: str) -> list[dict]:
     """What needs a look first."""
-    merges, packages = await asyncio.gather(_merges(), _packages())
-    items = [_sign_in(), _stored_keys(), _tests(), _github(github_token), merges, packages, _ollama(), _status_page()]
+    merges, packages, ollama = await asyncio.gather(_merges(), _packages(), _ollama())
+    items = [_sign_in(), _stored_keys(), _tests(), _github(github_token), merges, packages, ollama, _status_page()]
     return sorted(filter(None, items), key=lambda item: ("bad", "look", "good").index(item["state"]))

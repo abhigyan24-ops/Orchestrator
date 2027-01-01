@@ -41,6 +41,11 @@ class Model:
         return family(self.name)
 
 
+# Z.ai leaves its free models out of the list that it gives out: what is in there costs money. So they are known by name.
+# Its price list says which are free: https://docs.z.ai/guides/overview/pricing (January 2027)
+KNOWN_FREE = {"zai": [Model("zai", "glm-4.7-flash", 202_752), Model("zai", "glm-4.5-flash", 131_072)]}
+
+
 @dataclass
 class Provider:
     name: str
@@ -77,7 +82,7 @@ def _providers() -> list[Provider]:
         # 20 requests a day per model: a good reviewer or a last resort.
         Provider("sambanova", "SambaNova", ("SAMBANOVA_API_KEY",), ("SAMBANOVA_PM_MODEL",),
                  "https://cloud.sambanova.ai/apis", daily=20, base_url="https://api.sambanova.ai/v1"),
-        # Its small Flash models are free, one request at a time. The others cost money.
+        # Only two small models are free, one request at a time. See KNOWN_FREE.
         Provider("zai", "Z.ai", ("ZAI_API_KEY",), ("ZAI_PM_MODEL",), "https://z.ai/manage-apikey/apikey-list", base_url="https://api.z.ai/api/paas/v4"),
         Provider("ollama", "Ollama (this computer)", (), ("PRIMARY_PM_MODEL", "PRIMARY_SENTINEL_MODEL"),
                  "https://ollama.com/download"),
@@ -214,6 +219,8 @@ class Router:
                 text = await resp.text()
                 what = "it turns this server away before it looks at the key" if key_check.verdict(p.name, resp.status, text) == "blocked" else "the key was refused"
                 raise RuntimeError(f"{what} ({key_check.words(resp.status, text, p.key)}).")
+            if p.name in KNOWN_FREE:
+                return KNOWN_FREE[p.name]                   # the list was only asked for to see whether the key is accepted
             if resp.status != 200:
                 raise RuntimeError(f"error {resp.status}.")
             data = await resp.json()
@@ -368,7 +375,7 @@ class Router:
             self.rest(model.id, min(3600, 900 * strikes), "It did not answer in time")
             self._slow_until[model.provider] = time.monotonic() + 900
             return
-        if status == 429 and re.search(r"limit: 0(?![.\d])", message):
+        if status == 429 and (re.search(r"limit: 0(?![.\d])", message) or key_check.NO_MONEY.search(message)):
             self.rest(model.id, 24 * 3600, "The free plan does not include this model")
         elif status == 429:
             whole_account = "free-models-per" in message   # OpenRouter's limit for all free models together
@@ -380,7 +387,7 @@ class Router:
             self.rest(model.provider, 24 * 3600, UNPAID)        # the same for every model, so the others need not be asked
         elif status == 403:
             self.rest(model.id, 3600, "The provider refused the request")
-        elif status == 404:
+        elif status == 404 or "unknown model" in message.lower():     # Z.ai says 400 to that
             self.rest(model.id, 12 * 3600, "The model is not available")
         elif status != 413:   # 413 only means that this one prompt was too long
             self.rest(model.id, min(1800, 60 * strikes), "The last request failed")
@@ -453,8 +460,6 @@ def parse_model_list(provider: str, data: dict) -> list[Model]:
     for m in data.get("data", []):
         if provider == "openrouter" and (not m["id"].endswith(":free") or m["id"].startswith("~")):
             continue   # never a paid model, and no aliases of models that are in the list anyway
-        if provider == "zai" and not re.fullmatch(r"glm-4\.\d-flash", m["id"].lower()):
-            continue
         if provider == "mistral" and not (m.get("capabilities") or {}).get("completion_chat", True):
             continue
         context = m.get("context_length") or m.get("context_window") or m.get("max_context_length") or 32_000

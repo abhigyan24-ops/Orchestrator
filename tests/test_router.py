@@ -67,7 +67,6 @@ def test_only_free_text_models_are_used():
         {"name": "models/embedding-1", "supportedGenerationMethods": ["embedContent"]},
     ]}
     assert parse_model_list("gemini", gemini) == [Model("gemini", "gemini-3-flash", 5), Model("gemini", "gemini-helium")]
-    assert parse_model_list("zai", {"data": [{"id": "glm-5.3"}, {"id": "GLM-4.7-Flash"}, {"id": "glm-4.7-flashx"}, {"id": "glm-5.3-flash"}]}) == [Model("zai", "GLM-4.7-Flash")]
     order = ["gemini-helium", "z-ai/glm-5.3:free", "gemini-4-hydrogen", "gemini-3.8-flash", "glm-4.7-flash", "gemini-3.5-flash-lite", "never-heard-of-it"]
     assert sorted(reversed(order), key=router_module.strength, reverse=True) == order
     assert router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-embed-8b") and not router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-lightning-30b-a3b")
@@ -373,10 +372,18 @@ def test_local_models_that_can_write_code():
     assert [n for n, gb in installed if router_module.usable_local_model({"name": n, "size": gb * 1e9})] == ["qwen2.5-coder:7b", "llama3.1:latest"]
 
 
-def test_a_model_without_free_quota_rests_for_a_day():
-    r = make(STRONG, OTHER)
-    r.failed(STRONG, 429, "Quota exceeded for metric: free_tier_requests, limit: 0, model: x", 5)
-    assert r.candidates() == [OTHER] and r.next_free_in() > 80_000
+@pytest.mark.parametrize("status,message,hours,reason", [
+    (429, "Quota exceeded for metric: free_tier_requests, limit: 0, model: x", 24, "The free plan does not include this model"),
+    (429, '{"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}', 24, "The free plan does not include this model"),
+    (400, '{"error":{"code":"1211","message":"Unknown Model, please check the model code."}}', 12, "The model is not available"),
+    (404, "", 12, "The model is not available")])
+def test_a_model_that_will_not_answer_today_rests_for_long(status, message, hours, reason):
+    """The other models of its provider go on, because this says nothing about them."""
+    twin = Model(STRONG.provider, "deepseek-4", 100_000)
+    r = make(STRONG, twin, OTHER)
+    r.failed(STRONG, status, message, 5)
+    assert STRONG not in r.candidates() and {twin, OTHER} == set(r.candidates()) and hours * 3600 - 9 < r.next_free_in() <= hours * 3600
+    assert [m["reason"] for p in r.overview() for m in p["models"] if m["name"] == STRONG.name] == [reason]
 
 
 @pytest.mark.asyncio

@@ -166,7 +166,7 @@ Anybody can open an issue in a public repository, and it could contain orders fo
 
 [core/router.py](../core/router.py) answers one question: who gets this call?
 
-**Discover.** Every provider lists its models. The router reads those lists instead of keeping names in the code, because free models disappear within months. Paid models are never used on OpenRouter: only names ending in `:free` count.
+**Discover.** Every provider lists its models. The router reads those lists instead of keeping names in the code, because free models disappear within months. Paid models are never used on OpenRouter: only names ending in `:free` count. Z.ai is the exception: its list leaves out its two free models, so these are known by name.
 
 **Filter.** Models that cannot take the prompt drop out, and so do models that rest after an error, and for reviews the family that wrote the code.
 

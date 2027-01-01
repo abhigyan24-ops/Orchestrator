@@ -218,7 +218,7 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram bot token for Sentinel alerts |
 | `TELEGRAM_CHAT_ID` | Optional | Telegram chat ID for Sentinel alerts |
 
-> Do not set `PRIMARY_PM_URL` on Render. It is for Ollama on your own computer. A tunnel to your computer is open to everybody who knows its address, unless it asks for a password: `https://name:password@address`.
+> Do not set `PRIMARY_PM_URL` on Render. It is for Ollama on your own computer. A tunnel to your computer is open to everybody who knows its address, unless it asks for a password: `https://name:password@address`. The Keys page knocks there like a stranger and says what it found.
 
 ---
 
