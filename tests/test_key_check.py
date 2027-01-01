@@ -75,7 +75,7 @@ async def test_every_provider_tells_a_wrong_key_from_a_right_one(provider, name)
     with pytest.raises(key_check.Refused, match=r"does not accept this key\. Its answer: “40[01] Invalid key …”\. So it was not saved"):
         await key_check.check(name, "wrong")
     key, said = await key_check.check(name, f' "{GOOD}\u200b"\r\n')
-    assert key == GOOD and said.endswith("accepted the key.")
+    assert key == GOOD and said.endswith("accepted the key, and one of its models answered." if name in key_check.BY_QUESTION else "accepted the key.")
     assert set(provider["asked"]) == {"orchestrator/1.0"}, "a program says what it is"
 
 
@@ -91,7 +91,7 @@ async def test_a_model_that_hangs_does_not_hide_the_answer(provider, monkeypatch
     """NVIDIA and SambaNova: only a question to a model shows whether a key works, and free models are often busy."""
     monkeypatch.setattr(key_check, "SECONDS", 1)
     provider["hangs"] = ("quick-mini", "closed-mini")
-    assert await key_check.ask("nvidia", GOOD) == ("good", "NVIDIA accepted the key.")
+    assert await key_check.ask("nvidia", GOOD) == ("good", "NVIDIA accepted the key, and one of its models answered.")
     provider["hangs"] = ("quick-mini", "big")
     kind, said = await key_check.ask("nvidia", GOOD)
     assert kind == "unknown" and "did not answer within 1 seconds" in said and "this one is probably fine" in said, "one model is closed, and the others think about it"
@@ -101,19 +101,22 @@ async def test_a_model_that_hangs_does_not_hide_the_answer(provider, monkeypatch
 
 
 BROKE, GONE = (429, "Insufficient balance or no resource package. Please recharge."), (400, "Unknown Model, please check the model code.")
+BUSY = 429, "Rate limit reached for requests"
 NEW, OLD = (m.name for m in KNOWN_FREE["zai"])
 
 
-@pytest.mark.parametrize("says,hangs,kind", [
-    ({}, (), "good"), ({OLD: BROKE}, (), "good"), ({OLD: GONE}, (), "good"), ({OLD: BROKE}, (NEW,), "unknown"),
-    ({OLD: BROKE, NEW: BROKE}, (), "unpaid"), ({OLD: GONE, NEW: BROKE}, (), "unpaid"), ({OLD: GONE, NEW: GONE}, (), "unknown")])
-async def test_zai_is_asked_for_its_free_models_only(provider, monkeypatch, says, hangs, kind):
-    """One of them may cost money one day, or be gone. That says nothing about the other, and a busy one is not a dead one."""
+@pytest.mark.parametrize("says,hangs,kind,words", [
+    ({}, (), "good", "and one of its models answered."), ({OLD: BROKE}, (), "good", "and one of its models answered."), ({OLD: GONE}, (), "good", "and one of its models answered."),
+    ({OLD: BUSY}, (), "good", "and one of its models answered."), ({OLD: BUSY, NEW: BUSY}, (), "good", "but it is busy or its free quota is used up right now. Its answer: “429 Rate limit"),
+    ({OLD: BUSY}, (NEW,), "good", "but it is busy"), ({OLD: BROKE, NEW: BUSY}, (), "good", "but it is busy"),
+    ({OLD: BROKE}, (NEW,), "unknown", "this one is probably fine"), ({OLD: BROKE, NEW: BROKE}, (), "unpaid", "“429 Insufficient balance"),
+    ({OLD: GONE, NEW: BROKE}, (), "unpaid", "“429 Insufficient balance"), ({OLD: GONE, NEW: GONE}, (), "unknown", "“400 Unknown Model")])
+async def test_zai_is_asked_for_its_free_models_only(provider, monkeypatch, says, hangs, kind, words):
+    """One of them may be busy, cost money one day, or be gone. That says nothing about the other."""
     monkeypatch.setattr(key_check, "SECONDS", 1)
     provider["says"], provider["hangs"] = says, hangs
     found, said = await key_check.ask("zai", GOOD)
-    assert found == kind and sorted(provider["questions"]) == [OLD, NEW]
-    assert found != "unpaid" or "“429 Insufficient balance" in said
+    assert found == kind and words in said and sorted(provider["questions"]) == [OLD, NEW]
 
 
 @pytest.mark.parametrize("key,status,names", [(GOOD, 200, [NEW, OLD]), (GOOD, 404, [NEW, OLD]), ("wrong", 200, [])])
@@ -141,7 +144,7 @@ async def test_support_gets_a_number_to_look_up(provider):
 
 async def test_a_used_up_quota_is_no_wrong_key_and_an_outage_is_said(provider, monkeypatch):
     provider["status"] = 429
-    assert "accepted" in (await key_check.check("nvidia", GOOD))[1]
+    assert "NVIDIA accepted the key, but it is busy or its free quota is used up" in (await key_check.check("nvidia", GOOD))[1]
     provider["status"] = 500
     assert "The key is saved. Mistral did not say whether the key works. Its answer: “500" in (await key_check.check("mistral", GOOD))[1]
     monkeypatch.setitem(key_check.ASK, "mistral", ("Mistral", "http://127.0.0.1:1"))

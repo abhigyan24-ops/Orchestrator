@@ -79,7 +79,8 @@ async def ask(name: str, key: str) -> tuple[str, str]:
     kind, answer = verdict(name, status, text), words(status, text, key)
     number = re.search(r"Ray ID:\s*(?:<[^>]*>\s*)*([0-9a-f]{16})", text)          # its support can look up with it why this happened
     return kind, {
-        "good": f"{label} accepted the key.",
+        "good": f"{label} accepted the key, but it is busy or its free quota is used up right now. Its answer: “{answer}”." if status == 429
+                else f"{label} accepted the key{', and one of its models answered' if name in BY_QUESTION else ''}.",
         "wrong": f"{label} does not accept this key. Its answer: “{answer}”.",
         "unpaid": f"{label} knows the key, but its models only answer after you add a payment method there. You do not have to: "
                   f"the team leaves {label} out and uses the others. Its answer: “{answer}”.",
@@ -130,10 +131,13 @@ async def _ask(name: str, url: str, key: str) -> tuple[int, str]:
                     status, text = await call
                 except aiohttp.ClientError:
                     continue
-                if status == 401 or verdict(name, status, text) in ("good", "blocked"):
+                if status in (200, 401) or verdict(name, status, text) == "blocked":
                     return status, text
-                no.append((status, text))                   # this model may only be switched off, cost money, or be closed to this account
+                no.append((status, text))                   # this model may only be busy, switched off, cost money, or be closed to this account
+        except TimeoutError:
+            if "good" not in (verdict(name, *n) for n in no):
+                raise                                       # a busy model is enough to know that the key works
         finally:
             for call in calls:
                 call.cancel()
-        return min(no, key=lambda n: verdict(name, *n) != "unpaid")      # all of them said no. A ValueError when none could be reached
+        return min(no, key=lambda n: {"good": 0, "unpaid": 1}.get(verdict(name, *n), 2))      # none of them answered. A ValueError when none could be reached
