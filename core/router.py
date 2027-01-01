@@ -208,7 +208,8 @@ class Router:
         }.get(p.name) or (f"{p.base_url}/models", {"Authorization": f"Bearer {p.key}"})
         async with session.get(url, headers=headers) as resp:
             if resp.status in (400, 401, 403):
-                raise RuntimeError("the key was refused.")
+                from core.key_check import words
+                raise RuntimeError(f"the key was refused ({words(resp.status, await resp.text(), p.key)}).")
             if resp.status != 200:
                 raise RuntimeError(f"error {resp.status}.")
             data = await resp.json()

@@ -1,4 +1,5 @@
 """Asks the provider about a key before it is saved, so that nobody has to guess why it does not work."""
+import json
 import re
 
 import aiohttp
@@ -25,6 +26,18 @@ def clean(key: str) -> str:
     return re.sub(r"[^\x21-\x7e]", "", key).strip("\"'`")
 
 
+def words(status: int, text: str, key: str = "") -> str:
+    """What a provider answered, in one short line and without the key."""
+    try:
+        found = json.loads(text)
+        while isinstance(found, dict):
+            found = next((found[k] for k in ("message", "detail", "error", "title") if found.get(k)), "")
+    except ValueError:
+        found = ""
+    found = found if isinstance(found, str) else ""
+    return f"{status} {found.replace(key, '…') if key else found}".strip()[:160]
+
+
 async def check(tool: str, key: str) -> tuple[str, str]:
     """The cleaned key and what the provider said about it. Raises Refused when it does not accept the key."""
     name = tool.strip().lower()
@@ -35,32 +48,32 @@ async def check(tool: str, key: str) -> tuple[str, str]:
     if not key:
         raise Refused("This is not a key. Copy the whole key and paste it again.")
     try:
-        status = await _ask(name, url, key)
+        status, text = await _ask(name, url, key)
     except (aiohttp.ClientError, TimeoutError, ValueError, LookupError):
-        status = 0
+        status, text = 0, ""
     if status in (401, 403) or (name == "gemini" and status == 400):
-        raise Refused(f"{label} does not accept this key, so it was not saved. Most services show the whole key only once, right after you "
+        raise Refused(f"{label} does not accept this key, so it was not saved. Its answer: “{words(status, text, key)}”. Most services show the whole key only once, right after you "
                       "create it. Create a new one, copy it from that window, and try again. A brand-new key can need a few minutes.")
     if status == 200:
         return key, f"{label} accepted the key."
     return key, f"The key is saved, but {label} could not be asked whether it works" + (f" (error {status})." if status else ".")
 
 
-async def _ask(name: str, url: str, key: str) -> int:
+async def _ask(name: str, url: str, key: str) -> tuple[int, str]:
     headers = {"x-goog-api-key": key} if name == "gemini" else {"Authorization": f"Bearer {key}"}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers=headers) as session:
         if name not in BY_QUESTION:
             async with session.get(url) as r:
-                return r.status
+                return r.status, await r.text()
         from core.router import NOT_FOR_CODE
         async with session.get(f"{url}/models") as r:
             models = [m["id"] for m in (await r.json())["data"] if not NOT_FOR_CODE.search(m["id"])]
         # A small model answers fastest. Not every model in the list is running, so a second one may be needed.
         small = sorted(models, key=lambda m: not re.search(r"flash|lightning|lite|mini|small|nano|4b|8b", m, re.I))
-        status = 0
+        status, text = 0, ""
         for model in small[:2]:
             async with session.post(f"{url}/chat/completions", json={"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]}) as r:
-                status = r.status
+                status, text = r.status, await r.text()
             if status in (200, 401, 403, 429):
                 break
-        return 200 if status == 429 else status       # a used-up quota belongs to a key that is accepted
+        return 200 if status == 429 else status, text       # a used-up quota belongs to a key that is accepted

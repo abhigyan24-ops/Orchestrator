@@ -19,7 +19,7 @@ async def provider(monkeypatch):
             return web.json_response({"data": [{"id": "big"}, {"id": "small-embed"}, {"id": "asleep-mini"}, {"id": "quick-mini"}]})
         key = request.headers.get("x-goog-api-key") or request.headers.get("Authorization", "").removeprefix("Bearer ")
         if key != "good":
-            return web.json_response({}, status=400 if "x-goog-api-key" in request.headers else 401)
+            return web.json_response({"error": {"message": f"Invalid key {key}"}}, status=400 if "x-goog-api-key" in request.headers else 401)
         if request.method == "POST" and (await request.json())["model"] == "asleep-mini":
             return web.json_response({}, status=404)
         return web.json_response({}, status=answer["status"])
@@ -37,7 +37,7 @@ async def provider(monkeypatch):
 
 @pytest.mark.parametrize("name", list(key_check.ASK))
 async def test_every_provider_tells_a_wrong_key_from_a_right_one(provider, name):
-    with pytest.raises(key_check.Refused, match="does not accept this key, so it was not saved"):
+    with pytest.raises(key_check.Refused, match=r"does not accept this key, so it was not saved\. Its answer: “40[01] Invalid key …”"):
         await key_check.check(name, "wrong")
     key, said = await key_check.check(name, ' "good\u200b"\r\n')
     assert key == "good" and said.endswith("accepted the key.")
