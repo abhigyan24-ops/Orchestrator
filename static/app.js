@@ -232,6 +232,8 @@ function drawBoard() {
                     try { await post('/swarm/auto_merge', { enabled: e.target.checked }); } catch (error) { toast(error.message, true); }
                 } }), 'Merge approved work without asking me')),
         openPlans(board.plans.filter(p => !project || p.project_id === project)),
+        togetherBoxes(tasks),
+        repeatList(board.repeats.filter(r => !project || r.project_id === project)),
     ];
     if (!tasks.length && !board.plans.length) {
         parts.push(h('div', { class: 'empty' }, h('h2', {}, 'Give the team its first job'),
@@ -250,6 +252,40 @@ function drawBoard() {
         })));
     }
     return parts;
+}
+
+// Finished changes of one repository that wait for you. Each was tested alone, and here all of them at once.
+function togetherBoxes(tasks) {
+    const repos = [...new Set([...tasks.filter(t => t.status === 'pending' && t.repo_url && /\/pull\/\d+$/.test(t.pr_url || '')).map(t => t.repo_url)])];
+    return repos.map(repo => {
+        const waiting = tasks.filter(t => t.status === 'pending' && t.repo_url === repo && /\/pull\/\d+$/.test(t.pr_url || ''));
+        const found = board.together.find(r => r.repo_url.toLowerCase() === repo.toLowerCase()), name = repo.split('/').pop();
+        if (waiting.length < 2 && !found) return null;
+        const list = ids => ids.map(id => `#${id}`).join(', '), test = (text, main) => h('button', { class: main ? 'primary' : '', 'data-focus': 'together', onclick: run(() => post('/together', { repo_url: repo })) }, text);
+        const broken = Object.entries(found?.breaks || {});
+        return h('section', { class: 'notice', 'aria-label': `Finished changes in ${name}` },
+            h('h2', {}, `${plural(waiting.length, 'finished change')} in ${name}`),
+            h('div', { role: 'status' }, !found ? h('p', {}, 'Each one was tested alone. Test them together to see whether they also fit each other.')
+                : found.state === 'testing' ? h('p', {}, 'Testing them together. This can take some minutes, and you can leave this page.')
+                : found.state === 'failed' ? h('p', {}, `The test did not work: ${found.error}`)
+                : [found.fits.length > 0 ? h('p', {}, `${list(found.fits)} passed all tests${found.fits.length > 1 ? ' together' : ''}.`) : h('p', {}, 'None of them passed on the newest code.'),
+                    broken.length > 0 && h('ul', {}, broken.map(([id, why]) => h('li', {}, h('button', { class: 'text', onclick: () => showTask(Number(id)) }, `#${id}`), ` ${why}`)))]),
+            found?.state !== 'testing' && h('div', { class: 'tools' },
+                found?.state === 'done' && found.fits.length > 0 && h('button', { class: 'primary', 'data-focus': 'merge-together', onclick: run(async () => {
+                    if (!confirm(`Merge ${list(found.fits)} into ${name}?`)) return;
+                    toast((await post('/together/merge', { repo_url: repo })).message);
+                }) }, `Merge ${list(found.fits)}`),
+                test(found ? 'Test again' : 'Test them together', !found)));
+    });
+}
+
+function repeatList(repeats) {
+    return repeats.length > 0 && h('section', { class: 'notice' }, h('h2', {}, 'Jobs that repeat'),
+        h('ul', {}, repeats.map(r => h('li', {}, h('span', {}, h('b', {}, r.title), ` ${r.days === 1 ? 'Every night' : 'Every week'}, next on ${clock(r.next_at)}`),
+            h('button', { class: 'quiet', 'aria-label': `Stop: ${r.title}`, onclick: run(async () => {
+                if (!confirm(`Stop “${r.title}”? Tasks that were already created stay.`)) return;
+                await api(`/repeats/${r.id}`, { method: 'DELETE' });
+            }, 'The job does not repeat any more.') }, 'Stop')))));
 }
 
 // ---- One task ----
@@ -850,8 +886,19 @@ function taskForm() {
         categoryField(), difficultyField(),
         field('description', 'What to do', { tag: 'textarea', rows: 4 }),
         field('acceptance_criteria', 'Done when', { tag: 'textarea', rows: 2 }),
+        field('days', 'How often', { tag: 'select', options: [['', 'Once'], ['1', 'Every night'], ['7', 'Every week']] }, 'A job that repeats starts at night and needs a repository. You always see its result before it is merged, and it waits while an earlier result is still open.'),
         field('depends_on', 'Builds on tasks', { placeholder: '3, 4', pattern: '[#0-9, ]*' }, 'Numbers of the tasks that have to be finished first.')],
     'Add task', async data => {
+        const { days, depends_on, ...job } = data;
+        if (days) {
+            if (!data.repo_url) throw new Error('A job that repeats needs a GitHub repository.');
+            const first = new Date();
+            if (first.getHours() >= 2) first.setDate(first.getDate() + 1);
+            first.setHours(2, 0, 0, 0);
+            await post('/repeats', { ...job, days: Number(days), complexity_score: Number(data.complexity_score), first_at: first.toISOString() });
+            return toast(`It starts ${clock(first)}.`);
+        }
+        delete data.days;
         await post('/tasks', { ...data, repo_url: data.repo_url || null, complexity_score: Number(data.complexity_score), depends_on: (data.depends_on.match(/\d+/g) || []).map(Number) });
         toast('Task added.');
     });

@@ -5,7 +5,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from bench import board as scoreboard
 from db.connection import get_connection
-from core import agents, context_manager, events, issues, planner, plans, pm_llm, recording, results, settings, team
+from core import agents, context_manager, events, issues, planner, plans, pm_llm, recording, repeats, results, settings, team, together
 from core.git_agent import Conflict, GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
@@ -149,6 +149,8 @@ async def get_board():
         "at_work": list(pm_llm.at_work.values()),
         "swarm_enabled": workers.enabled,
         "auto_merge": await settings.get("auto_merge"),
+        "repeats": await repeats.overview(),
+        "together": await together.overview(),
     }
 
 
@@ -193,6 +195,60 @@ async def create_new_task(task: TaskCreate):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"status": "success", "task": new_task.model_dump()}
+
+
+class RepeatCreate(BaseModel):
+    project_id: str = Field(min_length=1)
+    repo_url: str = Field(min_length=1)
+    title: str = Field(min_length=1, max_length=200)
+    category: str = "general"
+    description: str = Field(default="", max_length=4000)
+    acceptance_criteria: str = Field(default="", max_length=2000)
+    complexity_score: int = Field(default=2, ge=1, le=5)
+    days: Literal[1, 7]
+    first_at: AwareDatetime
+
+
+class Repository(BaseModel):
+    repo_url: str
+
+
+@router.post("/repeats")
+async def create_repeat(req: RepeatCreate):
+    """A job that comes back every night or every week. Its results always wait for a person."""
+    _check_repo(req.repo_url)
+    return {"id": await _act_on(repeats.add(**req.model_dump()))}
+
+
+@router.delete("/repeats/{number}")
+async def delete_repeat(number: int):
+    await _act_on(repeats.remove(number))
+    return {"status": "success"}
+
+
+@router.post("/together")
+async def test_together(req: Repository):
+    """Test all pull requests of a repository that wait for a person, as if they were merged. Runs in the background."""
+    _check_repo(req.repo_url)
+    await _act_on(together.start(req.repo_url))
+    return {"status": "success"}
+
+
+@router.post("/together/merge")
+async def merge_together(req: Repository):
+    _check_repo(req.repo_url)
+    return {"message": await _act_on(together.merge(req.repo_url))}
+
+
+async def _act_on(action):
+    try:
+        return await action
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 # ---- Conversations with the project head ----

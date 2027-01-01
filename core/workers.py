@@ -4,7 +4,7 @@ import os
 
 import aiohttp
 
-from core import events, sentinel, settings
+from core import events, repeats, sentinel, settings
 from core.git_agent import GitAgent
 from core.swarm import execute_task_with_swarm
 from core.task_manager import TaskStatus, ask_for_change, claim_for_swarm, recover_lost_tasks, retry_waiting_tasks, update_task_status
@@ -65,7 +65,7 @@ class Workers:
     async def _watch(self) -> None:
         minutes = float(os.environ.get("SENTINEL_POLL_INTERVAL_MINUTES", "5"))
         while True:
-            for check in (self._keep_awake, recover_lost_tasks, sentinel.check_stalled_tasks, sync_pull_requests, self._check_projects):
+            for check in (repeats.create_due, self._keep_awake, recover_lost_tasks, sentinel.check_stalled_tasks, sync_pull_requests, self._check_projects):
                 try:
                     await check()
                 except Exception as e:
@@ -89,7 +89,8 @@ class Workers:
         async with get_connection() as c:
             busy = await c.fetchval(
                 "SELECT EXISTS (SELECT 1 FROM tasks WHERE repo_url IS NOT NULL AND ((status = 'in_progress' AND claim_token IS NOT NULL) "
-                "OR ($1 AND (status = 'ready' OR (status = 'waiting_quota' AND updated_at > NOW() - INTERVAL '3 hours')))))", self.enabled)
+                "OR ($1 AND (status = 'ready' OR (status = 'waiting_quota' AND updated_at > NOW() - INTERVAL '3 hours'))))) "
+                "OR $1 AND EXISTS (SELECT 1 FROM repeats WHERE next_at < NOW() + make_interval(hours => $2))", self.enabled, repeats.AWAKE_HOURS)
         if busy:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
                 async with session.get(f"{address.rstrip('/')}/health"):

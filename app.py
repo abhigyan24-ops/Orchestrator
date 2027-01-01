@@ -14,7 +14,7 @@ from api.routes import router as api_router
 from api.runner import router as runner_router
 from api.dashboard import router as dashboard_router
 from db.connection import apply_schema, init_pool, close_pool
-from core import isolation, plans
+from core import isolation, plans, together
 from core.router import router as model_router
 from core.workers import restore_swarm, workers
 
@@ -57,6 +57,7 @@ async def app_lifespan(app: FastAPI):
 
     discovery.cancel()
     await plans.shutdown()
+    await together.stop()
     await workers.stop()
 
     print("Closing database connection...")

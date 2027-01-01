@@ -446,6 +446,8 @@ class Run:
             reasons.append(f"older tests check less than before in {', '.join(less)}")
         if self.requests:
             reasons.append("you asked for a change and should see the result")
+        if self.task.repeat_id:
+            reasons.append("it comes from a job that repeats, and nobody read the task again before it started")
         if self.stranger:
             reasons.append(f"it comes from an issue by {self.stranger}, who cannot write to the repository")
         return reasons

@@ -83,6 +83,7 @@ class Task(BaseModel):
     worker_provider: Optional[str] = None
     recoveries: int = 0
     start_at: Optional[datetime] = None
+    repeat_id: Optional[int] = None
     created_at: datetime
     updated_at: datetime
 

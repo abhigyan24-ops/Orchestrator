@@ -230,6 +230,13 @@ pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; 
 .open-plans a:focus-visible { outline-offset: -2px; }
 .open-plans b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
 .open-plans span { font-size: .8125rem; color: var(--soft); overflow-wrap: anywhere; }
+.notice { margin: 0 0 1.5rem; padding: 1rem 1.15rem; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.notice h2 { margin: 0 0 .35rem; font-size: .9375rem; letter-spacing: 0; }
+.notice p { margin: 0; }
+.notice ul { margin: .5rem 0 0; padding: 0; list-style: none; }
+.notice li { display: flex; align-items: center; gap: .5rem; padding: .25rem 0; overflow-wrap: anywhere; }
+.notice li > span { flex: 1; min-width: 0; }
+.notice .tools { margin: .85rem 0 0; }
 .first { max-width: 40rem; }
 .first > p { margin: .35rem 0 1.5rem; color: var(--soft); }
 .issues { margin: 1rem 0; }

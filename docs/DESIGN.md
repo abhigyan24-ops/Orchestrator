@@ -119,6 +119,7 @@ A person decides in these cases, even if everything passed:
 - the change deletes a test file, skips tests, makes an older test file check less, or touches `.github`
 - the change is too long for the reviewer to see all of it
 - somebody asked for a change, and should see the result
+- the task comes from a job that repeats
 - the plan began with an issue by somebody who cannot write to the repository
 - GitHub's checks are not finished after 20 minutes, the token may not see them, or one of them fails without this change as well
 - GitHub refuses the merge, for example because the branch is protected
@@ -141,6 +142,10 @@ Asking for something never leaves you with less than you had: if the team cannot
 Only people who can write to the repository give orders. In a public repository anybody can comment, so strangers and bots are ignored. A friendly word is not an order either. These are: requested changes, notes on lines of the code, and text that begins with `/team`.
 
 **Starting later.** You can approve a plan now and let the team begin at night, when nobody else uses the free limits of the models. Until then the tasks hold up no others, and "Start now" on the task page ends the waiting. It can be at most two days, because the server stays awake for waiting tasks.
+
+**Jobs that repeat.** A single task can come back every night or every week, for example "write a test for the code that has the fewest" ([core/repeats.py](../core/repeats.py)). Nobody reads the task again before it starts, so its result is never merged without you. And it does not come back while an earlier result is still open, so nothing piles up. One limit: a free server sleeps without visitors. It stays awake when the next job is at most 12 hours away. Otherwise the job starts when the server wakes up again.
+
+**Finished changes together.** Each pull request is tested alone. When two or more wait for you in one repository, the board offers to test them together ([core/together.py](../core/together.py)). All of them are merged in a temporary folder and tested once. If that fails, the program halves the list until it has the one that breaks the others, which needs far fewer runs than trying each pair. "Merge" then takes exactly those commits that passed, and refuses when a pull request or the default branch changed since. No model is asked. What the team merges by itself does not need this, because there each change is tested again on the newest code.
 
 **What works out.** The Scores page shows how many finished tasks were merged, by kind and by size of the change ([core/results.py](../core/results.py)). The size is known for tasks since January 2027.
 

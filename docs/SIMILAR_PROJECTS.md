@@ -90,9 +90,9 @@ A [study](https://arxiv.org/html/2509.13941) looked at 150 failed tasks by hand.
 | 8 | Ask for a test that shows the bug | mini-swe-agent | The right problem was found when a test fails before and passes after | **Built** |
 | 9 | Do not reject a change for an older problem | PR-Agent | A reviewer should judge this change only | **Built** |
 | 10 | Start at night, when the free quota is unused | OpenHands | The daily quota is lost otherwise | **Built** |
-| 11 | Repeat a job every night or every week | OpenHands, Open SWE | Needs a rule for who approves the result | Later |
-| 12 | Test several finished changes together | Gas Town | Only worth it with many tasks at once. Ours are merged one after the other, each tested on the newest code | Later |
+| 11 | Repeat a job every night or every week | OpenHands, Open SWE | Useful work while nobody is there. A person always approves the result | **Built** |
+| 12 | Test several finished changes together, and find the one that breaks the others | Gas Town | Changes that wait for a person were only tested alone | **Built** |
 
 **Not planned:** instruction files written by a model (tip 6), more roles without proof that they help, a framework, and dozens of agents at once, which a free quota cannot feed.
 
-Ideas 1 to 6 and 10 make the result easier to trust or the work easier to plan. Ideas 7 to 9 change what the models are told, and nobody knows yet whether that helps: it was not measured. Whether the team got better is measured separately, see [RESEARCH.md](RESEARCH.md#what-came-out-of-it).
+Ideas 1 to 6 and 10 to 12 make the result easier to trust or the work easier to plan. Ideas 7 to 9 change what the models are told, and nobody knows yet whether that helps: it was not measured. Whether the team got better is measured separately, see [RESEARCH.md](RESEARCH.md#what-came-out-of-it).

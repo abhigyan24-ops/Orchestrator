@@ -62,6 +62,9 @@ This lets the whole team work on a small practice repository on your computer. W
 | **Task queue** | Statuses: `ready`, `in_progress`, `blocked`, `pending` (waits for you), `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota`, `cancelled` |
 | **Dependencies** | A task can depend on several others and stays `blocked` until all of them are done |
 | **Side by side** | Two tasks of one repository run at the same time when they change different files. The second one is tested again on top of the first before it is merged |
+| **Proof in every pull request** | It lists what was tested and reviewed, and what nobody checked. Skipped tests, tests that prove nothing and tests that pass only sometimes are noticed by a program |
+| **Tested together** | When several finished changes wait for you, one click tests them all at once and finds the one that breaks the others |
+| **Later, and again** | A plan can start at night, and a job can come back every night or every week |
 | **Model router** | Finds the free models of every provider, learns from results, saves daily quotas, moves on when a model fails, and asks a second provider when one takes longer than 20 seconds |
 | **Recovery** | Unfinished work is saved after every step. After a restart, or when the free quota was used up, the team goes on from there |
 | **People first** | What you merge, close or push yourself always counts more than what the team is doing. Changes you request in a review on GitHub go back to the team |
@@ -231,6 +234,10 @@ core/workers.py             Background work: the swarm, the watchdog, open pull 
 core/swarm.py               One task from claim to merge
 core/progress.py            Unfinished work, and what people asked to be different
 core/agents.py              Jobs for coding tools on connected computers
+core/evidence.py            What was checked of a change, and shortcuts in it
+core/together.py            Tests finished changes together
+core/repeats.py             Jobs that come back every night or every week
+core/results.py             How the team's own work ended
 core/repo_map.py            Outline of a repository, picks the files that matter
 core/edits.py               Reads and applies the changes a model proposes
 core/qa_runner.py           Runs the tests
