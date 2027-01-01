@@ -475,7 +475,7 @@ async def test_a_key_saved_on_the_page_counts_before_the_server_settings(db_pool
         return []
     monkeypatch.setattr(r, "_list_models", listing)
     await r.ready(force=True)
-    r.rest("mistral", 3600, "The provider refused the request")
+    r.failed(Model("mistral", "m"), 401, "", None)
     async with get_connection() as c:
         await c.execute("INSERT INTO api_credentials (tool_name, account_label, api_key, sequence_order, status, tool_type, user_id) "
                         "VALUES ('mistral', 'main', $1, 1, 'available', 'api_based', 'owner')", encrypt_key(" new\n"))

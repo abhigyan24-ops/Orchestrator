@@ -73,7 +73,7 @@ function toast(text, bad = false) {
     box.className = `toast${bad ? ' bad' : ''}`;
     box.showPopover();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => box.hidePopover(), bad ? 8000 : 4000);
+    toastTimer = setTimeout(() => box.hidePopover(), Math.max(bad ? 8000 : 4000, text.length * 65));     // long enough to read it
 }
 
 // Runs an action behind a button: no double clicks, and errors are shown.
@@ -775,6 +775,12 @@ async function drawKeys() {
     const [{ providers }, keys, { runners, easy }] = await Promise.all([api('/models'), api('/credentials'), api('/runners')]);
     const names = new Set(providers.map(p => p.name)), isGitHub = k => /github/i.test(k.tool_name);
     const github = keys.filter(isGitHub), other = keys.filter(k => !names.has(k.tool_name) && !isGitHub(k));
+    const named = k => h('p', { class: 'key' }, `${k.account_label}${k.ends ? `, ends in ${k.ends}` : ''}`, remove(k));
+    const test = (name, label) => h('button', { 'aria-label': `Test the key for ${label}`, onclick: run(async () => {
+        const { kind, message } = await post('/credentials/test', { tool_name: name });
+        toast(message, kind !== 'good');
+        await draw();
+    }) }, 'Test key');
     const remove = k => h('button', { onclick: run(async () => {
         if (!confirm(`Delete the key "${k.account_label}"?`)) return;
         await api(`/credentials/${k.id}`, { method: 'DELETE' });
@@ -784,19 +790,20 @@ async function drawKeys() {
         h('div', { class: 'heading' }, h('h2', {}, 'Access to GitHub'),
             h('p', {}, 'The team needs a token to push branches and open pull requests. Create a fine-grained token for one repository, with read and write access to contents and pull requests. Let it also read actions and issues: then the team waits for the checks of the repository, and a plan can start from an issue.')),
         h('ul', { class: 'panel' }, h('li', {}, h('h3', {}, 'GitHub token'),
-            h('div', {}, github.length ? github.map(k => h('p', { class: 'key' }, k.account_label, remove(k))) : h('p', {}, 'No token yet')),
+            h('div', {}, github.length ? github.map(named) : h('p', {}, 'No token yet')),
             h('div', { class: 'tools' }, h('button', { onclick: () => keyForm({ name: 'GitHub PAT', label: 'GitHub' }, github) }, github.length ? 'Replace token' : 'Add token'),
+                github.length > 0 && test('GitHub PAT', 'GitHub'),
                 link('https://github.com/settings/personal-access-tokens/new', 'Create a token')))),
         h('div', { class: 'heading' }, h('h2', {}, 'Keys for the models'),
             h('p', {}, 'Every provider here has free models. The more keys the team has, the longer the free quota lasts. Each key is tested before it is saved, stored encrypted and never shown again.')),
         h('p', { class: 'warning' }, 'Some free plans may use what you send to train their models. Read the terms of a provider before you use it on private code.'),
         h('ul', { class: 'panel' }, providers.filter(p => p.name !== 'ollama' || p.models.length).map(p => {
-            const mine = keys.filter(k => k.tool_name === p.name);
+            const mine = keys.filter(k => k.tool_name === p.name), problem = p.has_key && p.problem;       // no key is no mistake
             return h('li', {}, h('div', {}, h('h3', {}, p.label),
-                h('p', { class: p.problem ? 'error' : '' }, p.problem || (p.models.length ? `${plural(p.models.length, 'model')} ready` : p.has_key ? 'No models found' : 'No key yet'))),
-                h('div', {}, mine.map(k => h('p', { class: 'key' }, k.account_label, remove(k))),
+                h('p', { class: problem ? 'error' : '' }, problem || (p.models.length ? `${plural(p.models.length, 'model')} ready` : p.has_key ? 'No models found' : 'No key yet'))),
+                h('div', {}, mine.map(named),
                 p.has_key && !mine.length && p.name !== 'ollama' && h('p', {}, 'The key comes from the server settings.')),
-                p.name !== 'ollama' && h('div', { class: 'tools' }, h('button', { onclick: () => keyForm(p, mine) }, p.has_key ? 'Replace key' : 'Add key'), link(p.signup, 'Get a free key')));
+                p.name !== 'ollama' && h('div', { class: 'tools' }, h('button', { onclick: () => keyForm(p, mine) }, p.has_key ? 'Replace key' : 'Add key'), p.has_key && test(p.name, p.label), link(p.signup, 'Get a free key')));
         })),
         h('div', { class: 'heading' }, h('h2', {}, 'Coding tools on your computer'), h('button', { onclick: runnerForm }, 'Connect a computer'),
             h('p', {}, 'Tools such as OpenCode can write code for the team while your computer is on. Every change still goes through the same tests and the same review. When no computer is there, the free models do the work.')),
@@ -849,6 +856,17 @@ function field(name, label, props = {}, help) {
         h(tag, { id: `f-${name}`, name, value: tag === 'input' ? value : null, ...rest },
             options ? options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)) : tag === 'textarea' && value),
         help && h('small', {}, help));
+}
+
+// No password field on purpose. Browsers fill those in by themselves, behind dots, and a pasted key would be added to what is there.
+function secretField(name, label) {
+    const input = h('input', { id: `f-${name}`, name, class: 'secret', required: true, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off',
+        onpaste: e => {     // what you paste is the whole key
+            e.preventDefault();
+            input.value = e.clipboardData.getData('text').trim();
+        } });
+    return h('div', { class: 'field' }, h('label', { for: `f-${name}` }, label), input,
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: e => input.classList.toggle('secret', !e.target.checked) }), 'Show it'));
 }
 
 function form(title, fields, button, submit) {
@@ -908,7 +926,7 @@ function keyForm(provider, old) {
     form(provider ? `Key for ${provider.label}` : 'Add account', [
         !provider && field('tool_name', 'Tool', { required: true, placeholder: 'cursor' }),
         field('account_label', 'Name for this key', { required: true, value: provider ? 'main' : '' }),
-        field('api_key', 'Key', { type: 'password', required: true, autocomplete: 'off' })],
+        secretField('api_key', 'Key')],
     'Save key', async data => {
         const { message } = await post('/credentials', { tool_name: provider?.name, ...data });
         for (const k of old.filter(k => k.account_label !== data.account_label)) await api(`/credentials/${k.id}`, { method: 'DELETE' });

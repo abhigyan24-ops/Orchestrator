@@ -16,10 +16,12 @@ from typing import Optional
 
 import aiohttp
 
+from core import key_check
 from core.team import ROLES
 from db.connection import transaction
 
 REFRESH_SECONDS = 6 * 3600
+KEY_REFUSED = "The provider refused the key"
 
 
 @dataclass(frozen=True)
@@ -131,10 +133,10 @@ class Router:
             found = [p for p in _providers() if not allowed or p.name in allowed]
             for p in found:
                 # What somebody saved on the Keys page counts first. Otherwise an old key in the server settings would silently win.
-                p.key = stored.get(p.name, "").strip() or next((os.environ[e].strip() for e in p.key_envs if os.environ.get(e, "").strip()), "")
+                p.key = stored.get(p.name) or next((os.environ[e].strip() for e in p.key_envs if os.environ.get(e, "").strip()), "")
                 if p.name in self.providers and self.providers[p.name].key != p.key:
                     self._resting.pop(p.name, None)     # the old key was refused, the new one was not tried yet
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), headers=key_check.WHO) as session:
                 await asyncio.gather(*(self._discover(session, p) for p in found))
             self.providers = {p.name: p for p in found}
             await self._load_record()
@@ -148,14 +150,14 @@ class Router:
         async with transaction() as c:
             rows = await c.fetch(
                 "SELECT lower(tool_name) AS name, api_key FROM api_credentials "
-                "WHERE tool_type = 'api_based' ORDER BY sequence_order DESC, id DESC"
+                "WHERE tool_type = 'api_based' ORDER BY user_id = 'owner', sequence_order DESC, id DESC"     # the last one counts: what the Keys page shows
             )
         keys = {}
         for row in rows:
             name = {"google": "gemini", "google gemini": "gemini"}.get(row["name"], row["name"])
             if name in ("groq", "gemini", "openrouter", "mistral", "nvidia", "sambanova"):
                 try:
-                    keys[name] = decrypt_key(row["api_key"])
+                    keys[name] = key_check.clean(decrypt_key(row["api_key"]))
                 except Exception:
                     print(f"Router: the stored {name} key cannot be decrypted. Was ENCRYPTION_KEY changed?")
         return keys
@@ -208,8 +210,9 @@ class Router:
         }.get(p.name) or (f"{p.base_url}/models", {"Authorization": f"Bearer {p.key}"})
         async with session.get(url, headers=headers) as resp:
             if resp.status in (400, 401, 403):
-                from core.key_check import words
-                raise RuntimeError(f"the key was refused ({words(resp.status, await resp.text(), p.key)}).")
+                text = await resp.text()
+                what = "it turns this server away before it looks at the key" if key_check.verdict(p.name, resp.status, text) == "blocked" else "the key was refused"
+                raise RuntimeError(f"{what} ({key_check.words(resp.status, text, p.key)}).")
             if resp.status != 200:
                 raise RuntimeError(f"error {resp.status}.")
             data = await resp.json()
@@ -343,6 +346,13 @@ class Router:
     def rest(self, key: str, seconds: float, reason: str) -> None:
         self._resting[key] = (time.monotonic() + seconds, reason)
 
+    def key_was_tested(self, name: str, kind: str) -> None:
+        """Somebody had the key of a provider tested, see key_check.ask."""
+        if kind == "wrong":
+            self.rest(name, 3600, KEY_REFUSED)
+        elif kind == "good":
+            self._resting.pop(name, None)
+
     def succeeded(self, model: Model) -> None:
         self._strikes.pop(model.id, None)
         self._slow_until.pop(model.provider, None)
@@ -361,8 +371,10 @@ class Router:
             whole_account = "free-models-per" in message   # OpenRouter's limit for all free models together
             wait = retry_after or min(3600, 60 * 2 ** (strikes - 1))
             self.rest(model.provider if whole_account else model.id, wait, "Rate limit reached")
-        elif status in (401, 402, 403):
-            self.rest(model.provider if status == 401 else model.id, 3600, "The provider refused the request")
+        elif status == 401:
+            self.rest(model.provider, 3600, KEY_REFUSED)
+        elif status in (402, 403):
+            self.rest(model.id, 3600, "The provider refused the request")
         elif status == 404:
             self.rest(model.id, 12 * 3600, "The model is not available")
         elif status != 413:   # 413 only means that this one prompt was too long
@@ -407,7 +419,9 @@ class Router:
                     "name": m.name, "family": m.family, "score": round(self.score(m), 1), "limit": self.limit(m),
                     "passed": passed, "tried": tried, "rests_for": max(0, round(until - now)), "reason": reason if until > now else "",
                 })
-            result.append({"name": p.name, "label": p.label, "has_key": bool(p.key), "problem": p.problem, "signup": p.signup, "models": models})
+            until, reason = self._resting.get(p.name, (0, ""))
+            problem = p.problem or (f"{KEY_REFUSED}." if reason == KEY_REFUSED and until > now else "")
+            result.append({"name": p.name, "label": p.label, "has_key": bool(p.key), "problem": problem, "signup": p.signup, "models": models})
         return result
 
 

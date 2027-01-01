@@ -79,6 +79,8 @@ textarea { resize: vertical; }
 .field { margin: 1rem 0; }
 .field label, .say label { display: block; margin-bottom: .35rem; font-weight: 500; }
 .field small { display: block; margin-top: .35rem; }
+.field .check { display: flex; margin: .5rem 0 0; font-weight: 400; }
+.secret { -webkit-text-security: disc; }
 fieldset { margin: 1rem 0; padding: 0; border: 0; }
 legend { padding: 0; font-weight: 500; }
 fieldset .check { padding: .3rem 0; overflow-wrap: anywhere; }

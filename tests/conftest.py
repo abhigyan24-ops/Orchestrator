@@ -5,7 +5,7 @@ import asyncpg
 from typing import AsyncGenerator
 from dotenv import load_dotenv
 
-from core import pm_llm
+from core import key_check, pm_llm
 from db.connection import init_pool, close_pool, apply_schema, apply_seed
 
 # Load environment variables for testing
@@ -82,5 +82,6 @@ def no_real_providers(monkeypatch):
     monkeypatch.setattr("core.swarm.EXAMINER", False)       # it asks a model of its own, see test_examiner.py
     monkeypatch.setenv("LLM_PROVIDERS", "none")
     monkeypatch.setattr(pm_llm, "SHORT_WAIT_SECONDS", 0)
+    monkeypatch.setattr(key_check, "ASK", {name: (label, "http://127.0.0.1:1") for name, (label, _) in key_check.ASK.items()})
     for name in ("DISCORD_WEBHOOK_URL", "TELEGRAM_BOT_TOKEN"):
         monkeypatch.setenv(name, "")

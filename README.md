@@ -69,7 +69,7 @@ This lets the whole team work on a small practice repository on your computer. W
 | **Recovery** | Unfinished work is saved after every step. After a restart, or when the free quota was used up, the team goes on from there |
 | **People first** | What you merge, close or push yourself always counts more than what the team is doing. Changes you request in a review on GitHub go back to the team |
 | **Matching for coding tools** | `get_next_task` compares the caller's models with the difficulty of a task |
-| **Accounts and keys** | Stored encrypted (Fernet). Used-up quotas are remembered until they reset |
+| **Accounts and keys** | Each key is tested at its provider before it is saved, and again whenever you want. Stored encrypted (Fernet). Used-up quotas are remembered until they reset |
 | **Shared project notes** | Architecture, progress log and handoff notes that every connected tool can read and write |
 | **Watchdog** | Finds stalled tasks and looks for a common cause when a project fails three times in a day |
 | **Alerts** | Discord webhook, Telegram bot and the server log |

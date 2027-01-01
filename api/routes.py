@@ -6,9 +6,9 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 from bench import board as scoreboard
 from db.connection import get_connection
 from core import agents, context_manager, events, issues, key_check, planner, plans, pm_llm, recording, repeats, results, settings, team, together
-from core.git_agent import Conflict, GitAgent, extract_owner_repo
+from core.git_agent import Conflict, GitAgent, _get_github_pat, extract_owner_repo
 from core.models import TaskStatus
-from core.encryption import encrypt_key
+from core.encryption import decrypt_key, encrypt_key
 from core.router import router as model_router
 from core.task_manager import TASK_COLUMNS, TaskLost, WITH_DEPENDENCIES, add_task, ask_for_change, cancel_task, get_task, make_it_fit, retry_task, start_now, update_task_status
 from core.workers import sync_pull_requests, workers
@@ -79,13 +79,13 @@ DEFAULT_USER_ID = "owner"
 
 @router.get("/credentials")
 async def get_credentials():
-    """Get all configured credentials for current user (without exposing the raw encrypted api_key)."""
+    """Get all configured credentials for current user (of each key only its last four characters)."""
     async with get_connection() as conn:
         rows = await conn.fetch(
-            "SELECT id, tool_name, account_label, sequence_order, status, tool_type, user_id FROM api_credentials WHERE user_id = $1 ORDER BY tool_name, sequence_order",
+            "SELECT id, tool_name, account_label, sequence_order, status, tool_type, user_id, api_key FROM api_credentials WHERE user_id = $1 ORDER BY tool_name, sequence_order",
             DEFAULT_USER_ID
         )
-        return [dict(r) for r in rows]
+        return [{k: v for k, v in r.items() if k != "api_key"} | {"ends": _end_of(r["api_key"])} for r in rows]
 
 
 @router.post("/credentials")
@@ -111,6 +111,38 @@ async def add_credential(cred: CredentialCreate):
             raise HTTPException(status_code=400, detail=str(e))
     await model_router.ready(force=True)
     return {"status": "success", "message": said or "Key saved."}
+
+
+def _end_of(encrypted: str) -> str:
+    """The last four characters, to recognise a key. Nothing of a short one."""
+    try:
+        key = decrypt_key(encrypted)
+    except Exception:
+        return ""
+    return key[-4:] if len(key) >= 20 else ""
+
+
+class ToolName(BaseModel):
+    tool_name: str
+
+
+@router.post("/credentials/test")
+async def test_credential(req: ToolName):
+    """Ask the provider about the key that is in use now, whether it was saved here or comes from the server settings."""
+    name = req.tool_name.strip().lower()
+    if name == "github pat":
+        try:
+            key = await _get_github_pat()
+        except RuntimeError:
+            key = ""
+    else:
+        await model_router.ready()
+        key = model_router.providers[name].key if name in model_router.providers else ""
+    if not key or name not in key_check.ASK:
+        raise HTTPException(status_code=404, detail="There is no key to test.")
+    kind, said = await key_check.ask(name, key)
+    model_router.key_was_tested(name, kind)
+    return {"kind": kind, "message": said}
 
 
 @router.delete("/credentials/{cred_id}")
