@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import asyncio
+import asyncpg
 from fastmcp.utilities.lifespan import combine_lifespans
 import uvicorn
 
@@ -21,12 +22,13 @@ from core.workers import restore_swarm, workers
 load_dotenv()
 
 # The control room shows text from language models. Even if some of it got into the page as HTML, no script in it would run.
-CONTENT_POLICY = (
-    "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-    "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-)
-# For every answer. Browsers then use only https for this address, and tell other websites nothing about it.
-ALWAYS = {"Strict-Transport-Security": "max-age=31536000", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+# The browser also loads nothing from other websites, not even the typeface.
+CONTENT_POLICY = "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+# For every answer. Browsers then use only https for this address, tell other websites nothing about it, and keep them away from our pages.
+ALWAYS = {
+    "Strict-Transport-Security": "max-age=31536000", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
+}
 
 # Create FastMCP Streamable HTTP subapp.
 # path="/mcp" means the MCP handler is registered at /mcp inside the subapp.
@@ -95,6 +97,13 @@ async def door(request: Request, call_next):
         response.headers["Content-Security-Policy"] = CONTENT_POLICY
     response.headers.update(ALWAYS)
     return response
+
+
+@app.exception_handler(asyncpg.DataError)
+async def does_not_fit(request: Request, error: asyncpg.DataError):
+    """A number with 20 digits, or a text with a character that no database takes: a mistake in the request and not in the server."""
+    print(f"Refused {request.method} {request.url.path}: {error}")
+    return JSONResponse({"detail": "The database cannot take one of these values, for example because a number is too large."}, 400)
 
 
 # Include REST API and dashboard routers

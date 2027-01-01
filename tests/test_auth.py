@@ -145,5 +145,6 @@ def test_every_answer_carries_the_rules_for_browsers(client):
     for path in ("/", "/health", "/static/app.js", "/api/swarm/status", "/nothing"):
         headers = client.get(path).headers
         assert headers["x-content-type-options"] == "nosniff" and headers["referrer-policy"] == "no-referrer" and "max-age" in headers["strict-transport-security"], path
+        assert headers["cross-origin-opener-policy"] == headers["cross-origin-resource-policy"] == "same-origin", path
     assert client.get("/api/swarm/status").headers["cache-control"] == "no-store"
     assert "default-src 'self'" in client.get("/").headers["content-security-policy"]

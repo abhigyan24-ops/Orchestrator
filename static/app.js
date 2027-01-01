@@ -12,6 +12,7 @@ function h(tag, props = {}, ...children) {
         if (value == null || value === false) continue;
         if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
         else if (key === 'class') el.className = value;
+        else if (key === 'style') el.style.cssText = value;        // the browser takes no styles that stand in the HTML, see CONTENT_POLICY in app.py
         else el.setAttribute(key, value === true ? '' : value);
     }
     el.append(...children.flat(3).filter(c => c != null && c !== false));

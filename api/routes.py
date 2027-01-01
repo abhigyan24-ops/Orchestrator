@@ -95,7 +95,10 @@ async def add_credential(cred: CredentialCreate):
         key, said = await key_check.check(cred.tool_name, cred.api_key)
     except key_check.Refused as e:
         raise HTTPException(status_code=400, detail=str(e))
-    encrypted_key = encrypt_key(key)
+    try:
+        encrypted_key = encrypt_key(key)
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))       # the server has no ENCRYPTION_KEY, or not a valid one
     async with get_connection() as conn:
         try:
             await conn.execute(

@@ -59,7 +59,7 @@ const TASKS = [
     ['Changed', 'extra', t => when(t.updated_at)],
 ];
 const MODELS = [
-    ['Model', null, m => [m.model, h('small', { style: 'display:block' }, m.provider)]],
+    ['Model', null, m => [m.model, h('small', { class: 'below' }, m.provider)]],
     ['Calls', 'number', m => m.calls.toLocaleString()],
     ['Failed', 'number', m => m.failed.toLocaleString()],
     ['Tokens', 'number extra', m => m.tokens.toLocaleString()],
@@ -67,7 +67,7 @@ const MODELS = [
     ['Last call', 'extra', m => when(m.last_at)],
 ];
 const CALLS = [
-    ['Model', null, c => [c.model, h('small', { style: 'display:block' }, c.provider)]],
+    ['Model', null, c => [c.model, h('small', { class: 'below' }, c.provider)]],
     ['Result', null, c => [c.ok ? state('done', 'good', 'Worked') : state('failed', 'bad', 'Failed'), !c.ok && c.error && h('small', {}, c.error)]],
     ['Role', 'extra', c => c.role],
     ['Task', 'extra', c => c.task_id ? h('a', { href: `/#task/${c.task_id}` }, `#${c.task_id}`) : ''],

@@ -27,3 +27,4 @@ main summary { margin: .85rem 0; color: var(--soft); }
     .sum { gap: .85rem 1.75rem; }
     .scroll th[scope=row] { min-width: 0; }
 }
+.below { display: block; }

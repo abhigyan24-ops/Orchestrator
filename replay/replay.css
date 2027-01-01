@@ -1,3 +1,6 @@
+/* Geist, see geist-license.txt. Only Latin letters and the weights from 400 to 700, so that it has 20 KB instead of 70 */
+@font-face { font-family: "Geist"; src: url("geist.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+
 :root {
     color-scheme: light dark;
     --canvas: light-dark(#f8f9fa, #111215);
