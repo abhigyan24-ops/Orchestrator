@@ -727,7 +727,7 @@ async def _question_own_tests(run: Run, output: str) -> str:
 async def _try(run: Run, language: str, code: str) -> tuple[bool, str, list[str]]:
     """Run checks that do not belong to the change against it."""
     path = examiner.PATHS[language]
-    return await run_checks(run.folder, path, conventions.loaded(run.folder, path, code) if language == "js" else code)
+    return await run_checks(run.folder, path, conventions.loaded(run.folder, path, code, run.after))
 
 
 async def _examine(run: Run) -> str:
