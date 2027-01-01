@@ -4,7 +4,7 @@ A software team made of free language models. You talk a feature over with a pro
 
 It is also an [MCP](https://modelcontextprotocol.io/) server. Cursor, Claude Code, Antigravity, Kiro and other tools can take tasks from the same board and share the project notes.
 
-It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) database. How it works inside, and why: **[docs/DESIGN.md](docs/DESIGN.md)**. What it took from published research, and what not: [docs/RESEARCH.md](docs/RESEARCH.md). Similar projects, and what we learn from them: [docs/SIMILAR_PROJECTS.md](docs/SIMILAR_PROJECTS.md).
+It runs free on [Render](https://render.com) with a [Neon](https://neon.tech) database. How it works inside, and why: **[docs/DESIGN.md](docs/DESIGN.md)**. What it took from published research, and what not: [docs/RESEARCH.md](docs/RESEARCH.md). Similar projects, and what we learn from them: [docs/SIMILAR_PROJECTS.md](docs/SIMILAR_PROJECTS.md). 271 open-source projects for every part of it, and what the tools among them found here: [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md). What protects your keys: [SECURITY.md](SECURITY.md).
 
 **[Watch a recorded job](https://abhigyan24-ops.github.io/Orchestrator/)**: two tasks from the first message to the merge, with two unusable answers on the way. Nothing to install and no sign-in.
 
@@ -31,7 +31,8 @@ To give the team access to a repository, add a GitHub token on the Keys page. Us
 | OpenRouter | `OPENROUTER_API_KEY` | Many model families with one key, 50 free requests a day |
 | Mistral | `MISTRAL_API_KEY` | The free plan may train on requests |
 | NVIDIA | `NVIDIA_API_KEY` | For development, not for production |
-| SambaNova | `SAMBANOVA_API_KEY` | 20 requests a day per model |
+| SambaNova | `SAMBANOVA_API_KEY` | Wants a payment method before its models answer |
+| Z.ai | `ZAI_API_KEY` | Only its small GLM Flash models are free, one request at a time |
 | Ollama | `PRIMARY_PM_URL` | On your own computer, no limits and nothing leaves it |
 
 One key is enough to start. Reviews need two model families, so two providers are better. Limits change often, and the server adjusts to what the providers answer.
@@ -62,7 +63,8 @@ This lets the whole team work on a small practice repository on your computer. W
 | **Task queue** | Statuses: `ready`, `in_progress`, `blocked`, `pending` (waits for you), `done`, `failed`, `tests_failed`, `stalled`, `waiting_quota`, `cancelled` |
 | **Dependencies** | A task can depend on several others and stays `blocked` until all of them are done |
 | **Side by side** | Two tasks of one repository run at the same time when they change different files. The second one is tested again on top of the first before it is merged |
-| **Proof in every pull request** | It lists what was tested and reviewed, and what nobody checked. Skipped tests, tests that prove nothing and tests that pass only sometimes are noticed by a program |
+| **Proof in every pull request** | It lists what was tested and reviewed, and what nobody checked, such as new lines that no test reached. Skipped tests, tests that prove nothing and tests that pass only sometimes are noticed by a program |
+| **New packages are checked first** | Models sometimes invent packages, and thieves register such names. A package that is unknown, dangerous or brand new is not installed |
 | **Tested together** | When several finished changes wait for you, one click tests them all at once and finds the one that breaks the others |
 | **Later, and again** | A plan can start at night, and a job can come back every night or every week |
 | **Model router** | Finds the free models of every provider, learns from results, saves daily quotas, moves on when a model fails, and asks a second provider when one takes longer than 20 seconds |
@@ -238,6 +240,9 @@ core/swarm.py               One task from claim to merge
 core/progress.py            Unfinished work, and what people asked to be different
 core/agents.py              Jobs for coding tools on connected computers
 core/evidence.py            What was checked of a change, and shortcuts in it
+core/packages.py            Looks up a new package before it is installed
+core/reached.py             Lines of a change that no test reached
+core/note_lines.py          Runs inside the tests and writes down those lines
 core/together.py            Tests finished changes together
 core/repeats.py             Jobs that come back every night or every week
 core/results.py             How the team's own work ended
@@ -260,7 +265,7 @@ db/                         Schema and migrations, applied at startup
 static/                     Control room
 replay/                     The public page that plays a recorded job
 runner/                     The program for a connected computer: tools and their containers
-bench/                      The scoreboard: tasks, hidden tests, results
+bench/                      The scoreboard: tasks, hidden tests, results. exam.py measures how many mistakes the independent checks notice
 picker/                     The trained model: collecting answers, training, exam
 scripts/try_team.py         The whole team on a practice repository
 tests/                      Real git, real tests and a real database. Only the models, the GitHub API and Neon's connection pooler are played

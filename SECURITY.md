@@ -14,11 +14,11 @@ No server is completely safe. This page says in plain words what protects this o
 |---|---|
 | Strangers on the internet | Everything except the sign-in page, the health check and the public replay needs a key. The key is checked before the server reads what a request contains. After 10 different wrong keys an address has to wait 15 minutes, and the right key is too long to guess |
 | A stolen database | Keys are stored encrypted. The key for that is not in the database but only in the server's settings. No page and no API ever shows a stored key again, only its last four characters |
-| Dangerous text | Titles, code and reviews come from models and from other people. They are always shown as text and never run as part of the page, and the browser is told to run no scripts but the server's own |
+| Dangerous text | Titles, code and reviews come from models and from other people. They are always shown as text and never run as part of the page. The browser is also told to run no scripts but the server's own, and to load nothing from other websites |
 | Code that a model wrote | Its tests run behind a lock of the Linux kernel ([Landlock](https://docs.kernel.org/userspace-api/landlock.html)). They can change only their own copy of the repository and the folder for temporary files. The server's files and keys, and the work of other tasks, are closed to them |
 | A dangerous repository | Git gets the GitHub token only for the four commands that talk to GitHub, and no other key at all. Scripts that Git would start by itself are switched off |
 | Strangers on GitHub | Only the owner, members and collaborators of a repository can ask the team for changes. An issue that a stranger wrote can start a plan, but you have to approve it, and its result never merges by itself |
-| Poisoned packages | Every package has an exact version and a fingerprint, and was at least a week old when it was added. When somebody swaps one, the installation fails. The Keys page compares them with the public list of known weaknesses, [OSV](https://osv.dev) |
+| Poisoned packages | Every package has an exact version and a fingerprint, and was at least a week old when it was added. When somebody swaps one, the installation fails. The Keys page compares them with the public list of known weaknesses, [OSV](https://osv.dev). When a model adds a package to your project, it is looked up before it is installed: one that is unknown, dangerous or younger than 30 days is refused |
 | Connected computers | Each has a key of its own, which can only fetch and return jobs. The server stores just a fingerprint of it. On the computer, the coding tools work in containers |
 
 ## What does not protect them
@@ -29,6 +29,12 @@ No server is completely safe. This page says in plain words what protects this o
 - **There is one account.** It has no second factor, so keep the sign-in token in a password manager.
 - **Model providers see the code** the team works on. Some free plans may use it for training.
 - **Your accounts at GitHub, Render and Neon** stand above all of this. Whoever gets into one of them has everything.
+
+## How it was tested
+
+On 1 January 2027, programs that look for holes went through the code and attacked copies of the running server, as a stranger and as somebody who is signed in. They found no way in. What they did find is repaired, except for two points that only the owner can change. [All results](docs/OPEN_SOURCE.md#what-the-programs-found-here).
+
+That is a good sign and no proof, because such programs only find what they know.
 
 ## What you should do yourself
 

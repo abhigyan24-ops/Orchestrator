@@ -1,6 +1,6 @@
 # Similar projects, and what we learn from them
 
-Written on 1 January 2027. The projects were read through their own README, and where noted through their specification or prompts. None of them was run here. Star counts are from GitHub on that day. What a project says about itself is its own claim. Research papers are in [RESEARCH.md](RESEARCH.md).
+Written on 1 January 2027. The projects were read through their own README, and where noted through their specification or prompts. None of them was run here. Star counts are from GitHub on that day. What a project says about itself is its own claim. Research papers are in [RESEARCH.md](RESEARCH.md), and tools for every part of this project in [OPEN_SOURCE.md](OPEN_SOURCE.md).
 
 ## In short
 
