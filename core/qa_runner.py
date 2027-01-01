@@ -13,15 +13,8 @@ import threading
 from collections import deque
 from typing import Tuple, List, Dict, Optional
 
-from core.isolation import separate
+from core.isolation import lock, separate, visible_env, work_folder
 from core.repo_map import list_files
-
-# The only variables that generated code can see. Everything else, such as DATABASE_URL, ENCRYPTION_KEY
-# and the LLM keys, stays with the server.
-VISIBLE_ENV = {
-    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
-    "LANG", "LC_ALL", "PROGRAMFILES", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
-}
 
 # What a test can check something with
 ASSERTIONS = [
@@ -150,10 +143,9 @@ for (const file of FILES) {
     return "tests/smoke.test.cjs"
 
 
-def clean_env(home: str) -> Dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k.upper() in VISIBLE_ENV}
-    env.update({"HOME": home, "USERPROFILE": home, "CI": "true", "PYTHONDONTWRITEBYTECODE": "1"})
-    env["npm_config_cache"] = os.path.join(CACHE, "npm")
+def clean_env(home: str, temp: str) -> Dict[str, str]:
+    env = visible_env() | {"HOME": home, "USERPROFILE": home, "CI": "true", "PYTHONDONTWRITEBYTECODE": "1",
+                           "TMPDIR": temp, "TEMP": temp, "TMP": temp, "npm_config_cache": os.path.join(temp, "npm")}
     packages = _python_packages(home)
     if packages and os.path.isdir(packages):
         env["PYTHONPATH"] = packages
@@ -161,7 +153,7 @@ def clean_env(home: str) -> Dict[str, str]:
 
 
 # Downloaded packages are kept between tasks, because every attempt needs the same ones.
-CACHE = os.path.join(tempfile.gettempdir(), "orchestrator_cache")
+CACHE = os.path.join(work_folder(), "orchestrator_cache")
 
 
 def _python_packages(repo: str) -> Optional[str]:
@@ -180,9 +172,11 @@ def install_dependencies(repo: str) -> str:
     packages = _python_packages(repo)
     if packages and not os.path.isdir(packages):
         part = f"{packages}.{os.getpid()}.part"
+        shutil.rmtree(part, ignore_errors=True)
+        os.makedirs(part)
         code, out = execute_test_command([
             sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary=:all:",
-            "--target", part, "-r", "requirements.txt"], cwd=repo, timeout=INSTALL_TIMEOUT)
+            "--target", part, "-r", "requirements.txt"], cwd=repo, timeout=INSTALL_TIMEOUT, write=(part,))
         if code != 0:
             shutil.rmtree(part, ignore_errors=True)
             return f"The packages in requirements.txt could not be installed:\n{out[-3000:]}"
@@ -199,8 +193,10 @@ def install_dependencies(repo: str) -> str:
         return f"package.json is not valid JSON: {e}"
     if package.get("dependencies") or package.get("devDependencies"):
         command = "ci" if os.path.exists(os.path.join(repo, "package-lock.json")) else "install"
+        downloads = os.path.join(CACHE, "npm")
+        os.makedirs(downloads, exist_ok=True)
         code, out = execute_test_command(
-            ["npm", command, "--ignore-scripts", "--no-audit", "--no-fund"], cwd=repo, timeout=INSTALL_TIMEOUT)
+            ["npm", command, "--ignore-scripts", "--no-audit", "--no-fund", "--cache", downloads], cwd=repo, timeout=INSTALL_TIMEOUT, write=(downloads,))
         if code != 0:
             return f"npm {command} failed:\n{out[-3000:]}"
     return ""
@@ -256,16 +252,20 @@ def _give_up_first(pid: int) -> None:
         pass   # not Linux, or the command is over already
 
 
-def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None) -> Tuple[int, str]:
-    """Run a command with a time limit. Returns its exit code, and what it printed."""
+def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None, write: Tuple[str, ...] = ()) -> Tuple[int, str]:
+    """Run a command with a time limit. Returns its exit code, and what it printed. Besides its own folder and a temporary one,
+    it can only change what is in `write`."""
     timeout = timeout or TEST_TIMEOUT
+    temp = tempfile.mkdtemp(prefix=f"{os.path.basename(cwd)}.tmp.", dir=os.path.dirname(cwd))
+    env = clean_env(cwd, temp)
     # On Windows npm is npm.cmd, which only the full path finds.
-    cmd = separate([shutil.which(cmd[0]) or cmd[0], *cmd[1:]])
+    command = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     try:
         proc = subprocess.Popen(
-            cmd, cwd=cwd, env=clean_env(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            start_new_session=os.name != "nt")
+            separate(lock(command, [cwd, temp, *write], [env["PYTHONPATH"]] if "PYTHONPATH" in env else [])),
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
     except OSError as e:
+        shutil.rmtree(temp, ignore_errors=True)
         return 1, f"ERROR executing command {' '.join(cmd)}: {e}"
     _give_up_first(proc.pid)
     output = _Output()
@@ -280,6 +280,7 @@ def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None
         _end(proc)
     proc.wait()
     reader.join(5)   # a program that got away may still hold the pipe, and nobody waits for that one
+    shutil.rmtree(temp, ignore_errors=True)
     return code, (output.text() + problem).strip()
 
 
@@ -385,10 +386,15 @@ UNSTEADY = ("These new tests are not steady: they passed, and then failed on exa
 UNSTEADY_OLD = "These older tests failed and then passed on exactly the same code:"
 
 
+def _copy(workspace_dir: str, copy: str) -> None:
+    """Without .git. A link stays a link: following it could bring files of the server into the copy."""
+    shutil.copytree(workspace_dir, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+
+
 def _fresh(workspace_dir: str, used: str, name: str) -> str:
     """Another copy that no test has touched. The installed packages move along, because installing them again takes minutes."""
     copy, modules = os.path.join(os.path.dirname(used), name), os.path.join(used, "node_modules")
-    shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
+    _copy(workspace_dir, copy)
     if os.path.isdir(modules) and not os.path.exists(os.path.join(copy, "node_modules")):
         os.rename(modules, os.path.join(copy, "node_modules"))
     return copy
@@ -444,9 +450,9 @@ def _passes_without(copy: str, before: Dict[str, Optional[str]], after: Dict[str
 
 def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
     """Run the tests in a copy without .git, so generated code cannot change what gets committed next."""
-    with tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="orchestrator_qa_", dir=work_folder(), ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
-        shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
+        _copy(workspace_dir, copy)
 
         if files_written is None and not find_test_files_in_dir(copy):
             return True, "The repository has no tests yet, so there is nothing to check."
@@ -501,9 +507,9 @@ def failed_tests(output: str) -> List[str]:
 
 
 def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
-    with _turn, tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
+    with _turn, tempfile.TemporaryDirectory(prefix="orchestrator_qa_", dir=work_folder(), ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
-        shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
+        _copy(workspace_dir, copy)
         full = os.path.join(copy, *path.split("/"))
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8") as f:

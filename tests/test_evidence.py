@@ -1,4 +1,8 @@
 """Shortcuts that a program can see, and the part of the pull request that says what was checked."""
+import os
+import uuid
+from pathlib import Path
+
 import pytest
 
 from core.evidence import fewer_checks, report, swallowed_errors, switched_off
@@ -124,8 +128,10 @@ def project(folder, test, **files):
     return {p.name: p.read_text() for p in folder.iterdir()}
 
 
-def counting(counter, fails):
-    """A test that fails in the runs with these numbers. The counter lies outside of the folder, like the clock or the network."""
+def counting(tmp_path, fails):
+    """A test that fails in the runs with these numbers. The counter lies outside of the folder, like the clock or the network.
+    On Linux a test can write to few places outside."""
+    counter = Path("/dev/shm", f"orchestrator-{uuid.uuid4().hex}") if os.path.isdir("/dev/shm") else tmp_path / "n"
     return ("from pathlib import Path\nfrom a import f\n\n\ndef test_sometimes():\n"
             f"    c = Path({str(counter)!r})\n    n = int(c.read_text()) + 1 if c.exists() else 1\n    c.write_text(str(n))\n"
             f"    assert f() == 2 and n not in {fails}\n")
@@ -134,7 +140,7 @@ def counting(counter, fails):
 def test_a_new_test_has_to_pass_every_time(tmp_path):
     from core.qa_runner import UNSTEADY, _run_in_copy
     (folder := tmp_path / "repo").mkdir()
-    after = project(folder, counting(tmp_path / "n", (2,)))
+    after = project(folder, counting(tmp_path, (2,)))
     passed, output = _run_in_copy(str(folder), after, {"a.py": "def f():\n    return 1\n", "test_a.py": None})
     assert not passed and UNSTEADY in output
 
@@ -150,7 +156,7 @@ def test_what_a_test_leaves_behind_is_no_reason(tmp_path):
 def test_an_older_test_gets_a_second_chance(tmp_path, fails, passes):
     from core.qa_runner import UNSTEADY_OLD, _run_in_copy
     (folder := tmp_path / "repo").mkdir()
-    texts = project(folder, counting(tmp_path / "n", fails))
+    texts = project(folder, counting(tmp_path, fails))
     passed, output = _run_in_copy(str(folder), {"a.py": texts["a.py"]}, {"a.py": "def f():\n    return 3\n"})
     assert passed is passes and (f"{UNSTEADY_OLD} test_sometimes" in output) is passes
 

@@ -9,6 +9,8 @@ from typing import Any, Optional
 
 import aiohttp
 
+from core.isolation import GIT_ENV, visible_env
+
 DEFAULT_USER_ID = "owner"
 GITHUB_REPO = re.compile(r"^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$")
 # Trouble on the way to GitHub that usually passes. A task has hours of quota in it by then, so it is worth another try.
@@ -110,8 +112,9 @@ def slugify(text: str, limit: int = 50) -> str:
 class GitAgent:
     """Clones, branches, commits, pushes and opens pull requests.
 
-    The token is passed to git through environment variables for each command. It is never part of the
-    remote URL, so it does not end up in .git/config, in error messages or in the database.
+    The token is passed to git through environment variables, and only to the commands that talk to GitHub. It is never part of the
+    remote URL, so it does not end up in .git/config, in error messages or in the database. The other keys of the server stay away
+    from git, because settings of a repository can make git start other programs.
     """
 
     def __init__(self, repo_url: str, working_dir: str):
@@ -130,18 +133,15 @@ class GitAgent:
     async def _git(self, *args: str, cwd: Optional[str] = None, exact: bool = False) -> str:
         """Run git without blocking the server. Raises RuntimeError with git's own message.
         `exact` keeps the empty lines around the output, for the content of files."""
-        login = base64.b64encode(f"x-access-token:{await self._token()}".encode()).decode()
-        env = {
-            **os.environ,
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {login}",
-            # Hooks from a cloned repository or from generated code must not run here.
-            "GIT_CONFIG_KEY_1": "core.hooksPath",
-            "GIT_CONFIG_VALUE_1": os.devnull,
-        }
-        online = args[0] in ("clone", "fetch", "push")
+        online = args[0] in ("clone", "fetch", "push", "ls-remote")
+        # Hooks from a cloned repository or from generated code must not run here.
+        given = {"core.hooksPath": os.devnull, "core.fsmonitor": "false"}
+        if online:
+            login = base64.b64encode(f"x-access-token:{await self._token()}".encode()).decode()
+            given["http.https://github.com/.extraheader"] = f"AUTHORIZATION: basic {login}"
+        env = visible_env(GIT_ENV) | {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": str(len(given))}
+        for i, (key, value) in enumerate(given.items()):
+            env |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
         for pause in (*PAUSES, None):
             try:
                 result = await asyncio.to_thread(

@@ -20,6 +20,7 @@ from typing import Awaitable, Callable, Optional
 
 from core import events, settings
 from core.edits import Change, safe_path
+from core.isolation import GIT_ENV, visible_env
 from db.connection import transaction
 
 TAKE_SECONDS = 25                # a runner that is online asks all the time, so a free one answers at once
@@ -164,7 +165,7 @@ async def can_help(complexity: int, attempt: int = 1) -> bool:
 
 def _copy_of(folder: str) -> bytes:
     """The files as they are now, without the history. Links are left out: they could lead to files of the server."""
-    listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=folder, capture_output=True, check=True).stdout
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=folder, env=visible_env(GIT_ENV), capture_output=True, check=True).stdout
     root, total, buffer = os.path.realpath(folder), 0, io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
         for name in sorted(set(listed.decode("utf-8", "surrogateescape").split("\0")) - {""}):

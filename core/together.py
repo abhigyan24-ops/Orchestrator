@@ -12,6 +12,7 @@ from typing import Optional
 
 from core import events, issues
 from core.git_agent import Conflict, GitAgent, MergeRefused, Moved, normalize_repo_url
+from core.isolation import work_folder
 from core.models import Task, TaskStatus
 from core.qa_runner import check_default_branch
 from core.swarm import merging
@@ -52,7 +53,7 @@ async def start(repo_url: str) -> None:
 
 async def _run(repo_url: str) -> None:
     result = _found[repo_url] = {"state": "testing", "tasks": [], "fits": [], "breaks": {}, "heads": {}, "base": "", "error": ""}
-    folder = tempfile.mkdtemp(prefix="orchestrator_together_")
+    folder = tempfile.mkdtemp(prefix="orchestrator_together_", dir=work_folder())
     try:
         tasks = await _waiting(repo_url)
         result["tasks"] = [t.id for t in tasks]
@@ -120,7 +121,7 @@ async def merge(repo_url: str) -> str:
     found, done = _found.get(repo_url), []
     if not found or found["state"] != "done" or not found["fits"]:
         raise ValueError("Test them together first.")
-    git = GitAgent(repo_url, tempfile.gettempdir())
+    git = GitAgent(repo_url, work_folder())
     async with merging.setdefault(git.repo_url.lower(), asyncio.Lock()):
         tasks: list[Optional[Task]] = [await get_task(number) for number in found["fits"]]
         same = (await git._git("ls-remote", git.repo_url, "HEAD")).split()[:1] == [found["base"]]

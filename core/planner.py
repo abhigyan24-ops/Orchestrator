@@ -9,6 +9,7 @@ from asyncpg import Connection
 from core import context_manager, pm_llm
 from core.edits import EditError, typed_path
 from core.git_agent import GitAgent
+from core.isolation import work_folder
 from core.models import Task
 from core.repo_map import RepoMap
 from core.task_manager import add_task
@@ -239,7 +240,7 @@ async def _outline(repo_url: Optional[str], query: str, limit: int = 10_000) -> 
     """What is in the repository, so the plan fits it. Planning also works without."""
     if not repo_url:
         return ""
-    folder = tempfile.mkdtemp(prefix="orchestrator_plan_")
+    folder = tempfile.mkdtemp(prefix="orchestrator_plan_", dir=work_folder())
     try:
         await GitAgent(repo_url, folder).clone_repo()
         return RepoMap(folder).overview(limit, query)

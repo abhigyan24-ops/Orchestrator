@@ -19,6 +19,7 @@ from weakref import WeakValueDictionary
 from core import agents, context_manager, conventions, events, evidence, examiner, issues, pm_llm, progress, settings, team
 from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, make_diff, parse_changes, parse_looks, read_text, write_files
 from core.git_agent import Checks, Conflict, GitAgent, GitHubError, MergeRefused, Moved, NothingChanged, PushedMeanwhile, Unreachable, slugify
+from core.isolation import work_folder
 from core.models import Task, TaskStatus
 from core.pm_llm import NoModelAvailable, Reply, call_llm, current_task, parse_json_reply
 from core.qa_runner import PROVES_NOTHING, UNSTEADY_OLD, failed_tests, check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
@@ -487,7 +488,7 @@ outages: Counter = Counter()             # task -> how often in a row GitHub cou
 
 async def execute_task_with_swarm(task_id: int, claim: str) -> None:
     """Work on one claimed task. Whatever goes wrong, the task ends in a state that a person can act on."""
-    folder = tempfile.mkdtemp(prefix=f"orchestrator_task_{task_id}_")
+    folder = tempfile.mkdtemp(prefix=f"orchestrator_task_{task_id}_", dir=work_folder())
     current_task.set(task_id)
 
     async def heartbeat():

@@ -168,12 +168,12 @@ def commands(tmp_path, monkeypatch):
     """Two copies of a repository that needs a package. No command really runs, and each remembers how many ran at that moment."""
     seen, running = [], []
 
-    def run(cmd, cwd, timeout=None):
+    def run(cmd, cwd, timeout=None, write=()):
         running.append(cmd)
         seen.append(("pip" if "pip" in cmd else "pytest", len(running)))
         time.sleep(0.05)
         if "pip" in cmd:
-            os.makedirs(cmd[cmd.index("--target") + 1])     # fails when somebody else is in the middle of the same thing
+            open(os.path.join(cmd[cmd.index("--target") + 1], "demo.py"), "x").close()     # fails when somebody else is in the middle of the same thing
         running.pop()
         return 0, "1 passed"
 
