@@ -206,7 +206,7 @@ Add this to your tool's MCP config (example for Claude Desktop / Cursor `mcp.jso
 | `MCP_AUTH_TOKEN` | Yes | Bearer token for MCP client auth — generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `DASHBOARD_USERNAME` | Yes | HTTP Basic Auth username for `/dashboard` |
 | `DASHBOARD_PASSWORD` | Yes | HTTP Basic Auth password for `/dashboard`. There is no default: without it the dashboard stays closed |
-| Keys for models | At least one | See [Free models](#free-models). You can also add them later on the Keys page |
+| Keys for models | At least one | See [Free models](#free-models). You can also add them later on the Keys page. A key saved there counts before one in these settings |
 | `SWARM_WORKERS` | Optional | Tasks worked on at the same time, default 2. Two tasks of one repository only if they change different files |
 | `SWARM_CHECKS_MINUTES` | Optional | How long the team waits for GitHub's checks before it asks you, default 20 |
 | `KEEP_AWAKE` | Optional | Render stops a free server without visitors after 15 minutes, also in the middle of a task. So the server visits itself while the team has work. `0` switches that off |

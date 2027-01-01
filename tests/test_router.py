@@ -461,3 +461,24 @@ async def test_never_more_than_two_models_at_once(monkeypatch):
     monkeypatch.setattr(r, "candidates", lambda *a, **k: [STRONG, OTHER, third])
     assert (await pm_llm.call_llm(*ASK)).text in "ab" and asked == ["glm", "gemini"]
     await late_calls()
+
+
+async def test_a_key_saved_on_the_page_counts_before_the_server_settings(db_pool, monkeypatch):
+    from core.encryption import encrypt_key
+    from db.connection import get_connection
+    monkeypatch.setenv("LLM_PROVIDERS", "mistral")
+    monkeypatch.setenv("MISTRAL_API_KEY", "old")
+    r, tried = router_module.Router(), []
+
+    async def listing(session, provider):
+        tried.append(provider.key)
+        return []
+    monkeypatch.setattr(r, "_list_models", listing)
+    await r.ready(force=True)
+    r.rest("mistral", 3600, "The provider refused the request")
+    async with get_connection() as c:
+        await c.execute("INSERT INTO api_credentials (tool_name, account_label, api_key, sequence_order, status, tool_type, user_id) "
+                        "VALUES ('mistral', 'main', $1, 1, 'available', 'api_based', 'owner')", encrypt_key(" new\n"))
+    await r.ready(force=True)
+    assert tried == ["old", "new"]
+    assert "mistral" not in r._resting, "the new key is tried at once"

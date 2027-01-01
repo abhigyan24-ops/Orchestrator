@@ -130,7 +130,10 @@ class Router:
             allowed = {p.strip().lower() for p in os.environ.get("LLM_PROVIDERS", "").split(",") if p.strip()}
             found = [p for p in _providers() if not allowed or p.name in allowed]
             for p in found:
-                p.key = next((os.environ[e].strip() for e in p.key_envs if os.environ.get(e, "").strip()), "") or stored.get(p.name, "")
+                # What somebody saved on the Keys page counts first. Otherwise an old key in the server settings would silently win.
+                p.key = stored.get(p.name, "").strip() or next((os.environ[e].strip() for e in p.key_envs if os.environ.get(e, "").strip()), "")
+                if p.name in self.providers and self.providers[p.name].key != p.key:
+                    self._resting.pop(p.name, None)     # the old key was refused, the new one was not tried yet
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
                 await asyncio.gather(*(self._discover(session, p) for p in found))
             self.providers = {p.name: p for p in found}
