@@ -132,15 +132,20 @@ async def save_tasks(plan_id: int, tasks: list[dict], version: int) -> None:
         await _store_tasks(c, plan_id, planner.edit(plan["tasks"], tasks))
 
 
-async def approve(plan_id: int, version: int) -> list[Task]:
-    """Turn the draft into tasks. Everything is created, or nothing."""
+MAX_WAIT = timedelta(days=2)     # the server stays awake for waiting tasks, and a free one has a limited number of hours a month
+
+
+async def approve(plan_id: int, version: int, start_at: Optional[datetime] = None) -> list[Task]:
+    """Turn the draft into tasks. Everything is created, or nothing. With a time the team does not begin before it."""
+    if start_at and start_at > datetime.now(timezone.utc) + MAX_WAIT:
+        raise ValueError("The team can start at most two days later.")
     async with transaction() as c:
         plan = await _lock(c, plan_id, version)
         if not plan["tasks"]:
             raise Conflict("The draft has no tasks yet.")
         _, messages = await _load(plan_id, c)
         created = await planner.create_tasks(plan["project_id"], plan["repo_url"], full_request(messages), plan["tasks"], c)
-        await c.execute("UPDATE tasks SET plan_id = $1 WHERE id = ANY($2::int[])", plan_id, [t.id for t in created])
+        await c.execute("UPDATE tasks SET plan_id = $1, start_at = $3 WHERE id = ANY($2::int[])", plan_id, [t.id for t in created], start_at)
         await c.execute("UPDATE plans SET approved_at = NOW(), error = NULL, updated_at = NOW() WHERE id = $1", plan_id)
         after_commit(events.changed)
     return created

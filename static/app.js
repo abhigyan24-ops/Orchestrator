@@ -152,6 +152,9 @@ function crew() {
         h('span', {}, busy.length ? `${free} more are free` : `All ${roles.length} team members are free`, !board.swarm_enabled && '. The team is switched off'));
 }
 
+const later = t => t.start_at && new Date(t.start_at) > new Date();
+const clock = time => new Date(time).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
 function strip(t) {
     const working = t.status === 'in_progress';
     const open = t.dependencies.filter(id => {
@@ -160,6 +163,7 @@ function strip(t) {
     });
     let line = STATUS[t.status] || t.status;
     if (working && board.latest[t.id]) line = board.latest[t.id].message;
+    if (t.status === 'ready' && later(t)) line = `Starts ${clock(t.start_at)}`;
     if (t.status === 'blocked' && open.length) line = `Waits for ${open.map(id => '#' + id).join(', ')}`;
     return h('li', {},
         h('button', { class: `strip ${t.status}`, 'data-dev': developer(t.category), 'data-task': t.id, style: `--name:task-${t.id}`, onclick: () => showTask(t.id) },
@@ -324,6 +328,7 @@ async function drawTask() {
         taskHead(t),
         h('p', { class: 'facts' }, h('span', { class: `state ${t.status}` }, STATUS[t.status] || t.status, t.assigned_tool && t.status === 'in_progress' && `, with ${t.assigned_tool === 'swarm' ? 'the team' : t.assigned_tool}`),
             h('span', { 'data-dev': developer(t.category) }, h('i', { class: 'dot' }), roleTitle(developer(t.category)))),
+        ['ready', 'blocked'].includes(t.status) && later(t) && h('p', {}, `The team does not begin before ${clock(t.start_at)}.`),
         stopped && t.result_summary && h('p', { class: 'reason' }, t.result_summary.slice(0, 1200)),
         h('div', { class: 'tools' },
             t.status === 'pending' && t.pr_url && act('merge', 'Merge it', 'Merged.', true),
@@ -332,6 +337,7 @@ async function drawTask() {
                 e.target.setAttribute('aria-expanded', String(!wish.hidden));
                 if (!wish.hidden) wish.querySelector('textarea').focus();
             } }, 'Ask for a change'),
+            ['ready', 'blocked'].includes(t.status) && later(t) && act('now', 'Start now', t.status === 'ready' ? 'It can start now.' : 'It starts as soon as the tasks before it are done.'),
             (stopped || t.status === 'cancelled') && act('retry', 'Let the team try again', 'Back in the queue.', !t.pr_url),
             !finished && !(t.status === 'pending' && t.pr_url) && act('done', 'Mark as done', 'Marked as done.'),      // a merge on GitHub is noticed anyway
             !finished && act('cancel', 'Cancel task', 'Cancelled.'),
@@ -556,14 +562,25 @@ function draftView(plan) {
                 h('button', { 'data-focus': `remove ${t.key}`, class: 'quiet', 'aria-label': `Remove: ${t.title}`, disabled: locked, onclick: keep(() => saveDraft(tasks.filter(x => x !== t))) }, 'Remove'))))),
         !plan.approved_at && h('div', { class: 'tools' }, h('button', { 'data-focus': 'add', disabled: locked, onclick: () => draftForm(null) }, 'Add a task yourself')),
         !plan.approved_at && h('div', { class: 'approve' },
-            h('p', {}, board.swarm_enabled ? 'The team is on, so it starts as soon as you approve.' : 'After you approve, the tasks wait on the board until you switch the team on.',
+            startField(),
+            h('p', {}, board.swarm_enabled ? 'The team is on, so it starts at the time you choose here.' : 'After you approve, the tasks wait on the board until you switch the team on.',
                 sideBySide(tasks) && ' Tasks that touch different files are worked on at the same time.'),
             h('div', { class: 'tools' }, h('button', { class: 'primary', disabled: locked, onclick: run(async () => {
-                const { tasks: ids } = await post(`/plans/${plan.id}/approve`, { version: plan.version });
+                const { tasks: ids } = await post(`/plans/${plan.id}/approve`, { version: plan.version, start_at: talk.start?.value || null });
                 toast(`${plural(ids.length, 'task')} created.`);
                 location.hash = '#board';
             }) }, `Approve ${plural(tasks.length, 'task')}`), throwAway(plan))),
     ];
+}
+
+// When to begin. At night nobody else uses the free limits of the models. The choice stays when the draft is drawn again.
+function startField() {
+    if (!talk.start) {
+        const at = (days, hour) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(hour, 0, 0, 0); return d; };
+        const times = [at(0, 22), at(1, 2), at(1, 6)].filter(d => d > new Date());
+        talk.start = h('select', { 'data-focus': 'start' }, h('option', { value: '' }, 'Right away'), times.map(d => h('option', { value: d.toISOString() }, clock(d))));
+    }
+    return h('label', { class: 'when' }, 'Start ', talk.start);
 }
 
 const throwAway = plan => h('button', { class: 'quiet', disabled: plan.thinking, onclick: run(async () => {
@@ -652,7 +669,7 @@ const JOB = {
 const duration = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : `${(s / 60).toFixed(1)} min`;
 
 async function drawScores() {
-    const { tasks, rows, picker } = await api('/scoreboard');
+    const [{ tasks, rows, picker }, own] = await Promise.all([api('/scoreboard'), api('/results')]);
     if (!rows.length) return h('div', { class: 'empty' }, h('h2', {}, 'Nothing measured yet'), h('p', {}, 'docs/SCOREBOARD.md explains how to measure a coding tool or a model.'));
     const of = (row, level) => tasks.filter(t => t.level === level && row.results[t.name]);
     const cell = (row, t) => {
@@ -688,6 +705,19 @@ async function drawScores() {
         }),
         h('p', { class: 'measured' }, `Measured ${[...new Set(rows.map(r => r.measured))].sort().join(', ')}. Tools and models change, so newer versions can do better or worse.`),
         picker && drawPicker(picker),
+        ownResults(own),
+    ];
+}
+
+// How the real work ended. Small numbers say little, so the numbers stand there and not a percentage.
+function ownResults({ accepted, all, kinds, sizes }) {
+    const table = (title, rows) => rows.length > 0 && h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': title }, h('table', { class: 'results' },
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, title), h('th', { scope: 'col' }, 'Merged'))),
+        h('tbody', {}, rows.map(r => h('tr', {}, h('th', { scope: 'row' }, r.name), h('td', {}, `${r.accepted} of ${r.all}`))))));
+    return [
+        h('div', { class: 'heading' }, h('h2', {}, 'Your own projects'),
+            h('p', {}, all ? `${accepted} of ${plural(all, 'finished task')} were merged. What fails often is better done by you, or in smaller steps.` : 'As soon as the team has finished a task, you see here which kinds and sizes work out.')),
+        table('Kind of work', kinds), table('Size of the change', sizes),
     ];
 }
 

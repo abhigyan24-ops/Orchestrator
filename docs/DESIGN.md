@@ -103,7 +103,9 @@ There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to 
 
 **Shortcuts.** A change can pass its tests because a test was switched off. A program looks for that as well ([core/evidence.py](../core/evidence.py)). Newly skipped tests go back to the bug fixer, and when they stay, a person decides. The reviewer is told when the change catches every error and ignores it. And a version that is the same as one that failed its tests before is refused, so that it does not use up another test run.
 
-**Tests that prove nothing.** When everything passes, the new tests also run on the code from before the change. If they pass there too, they do not show that the change works. Then they do not count as tests of it.
+**Tests that prove nothing.** When everything passes, the new tests also run on the code from before the change. If they pass there too, they do not show that the change works. Then they do not count as tests of it, and when no independent check passed either, the test engineer is asked once for a test that fails without the change.
+
+**Unsteady tests.** New tests run twice, each time with fresh files. If the second run fails, the bug fixer hears that they depend on time, chance or order. When only older tests fail, everything runs a second time. If it passes then, nobody can say whether the change is the reason, so a person decides. Neither happens when the first run took longer than a minute.
 
 **What the pull request says.** It lists the tests, the independent checks, the reviews and how many versions were written. Below that, under "Look at this yourself", stands what nobody checked.
 
@@ -111,6 +113,7 @@ A person decides in these cases, even if everything passed:
 
 - automatic merging is switched off
 - nothing tests what the change does: it has no test, or only tests that also pass without it, and no independent check passed
+- an older test failed and then passed on the same code
 - most of the independent checks fail, although the arbiter thinks that the checks are wrong
 - no second model family was available for the review, also after waiting for one
 - the change deletes a test file, skips tests, makes an older test file check less, or touches `.github`
@@ -136,6 +139,10 @@ Tests, reviews and checks take minutes, and in that time anything can happen on 
 Asking for something never leaves you with less than you had: if the team cannot do it, the version from before stays.
 
 Only people who can write to the repository give orders. In a public repository anybody can comment, so strangers and bots are ignored. A friendly word is not an order either. These are: requested changes, notes on lines of the code, and text that begins with `/team`.
+
+**Starting later.** You can approve a plan now and let the team begin at night, when nobody else uses the free limits of the models. Until then the tasks hold up no others, and "Start now" on the task page ends the waiting. It can be at most two days, because the server stays awake for waiting tasks.
+
+**What works out.** The Scores page shows how many finished tasks were merged, by kind and by size of the change ([core/results.py](../core/results.py)). The size is known for tasks since January 2027.
 
 What you corrected once is shown to the developers of later tasks in the same project, so you do not have to say it twice.
 

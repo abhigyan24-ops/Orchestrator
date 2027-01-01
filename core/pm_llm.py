@@ -324,6 +324,7 @@ Your team, by category:
 
 Rules:
 1. As few tasks as possible, at most 10. Each one is a complete, testable change that fits in one pull request.
+   A small request stays one task. When a task would change much more than 100 lines, split it into parts that work on their own.
 2. Every developer writes the tests for their own task. Do not create separate tasks for that.
 3. Look at the repository outline. Extend what is there instead of building it again, and name the files that matter.
 4. Repeat every number, name, limit and condition of the request in the brief or the criteria of the task it belongs to.

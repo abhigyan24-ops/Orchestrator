@@ -114,3 +114,63 @@ def test_the_code_from_before_is_what_gets_tested(tmp_path):
     passed, output = _run_in_copy(str(tmp_path), after, old | {"a.py": "def f():\n    return 1 + 1\n"})
     assert passed and output.endswith(PROVES_NOTHING)
     assert (tmp_path / "a.py").read_text() == after["a.py"] and (tmp_path / "new.py").exists(), "only the copy is changed"
+
+
+# ---- Tests that pass only sometimes ----
+
+def project(folder, test, **files):
+    for name, text in ({"a.py": "def f():\n    return 2\n", "test_a.py": test} | {k.replace("__", "."): v for k, v in files.items()}).items():
+        (folder / name).write_text(text)
+    return {p.name: p.read_text() for p in folder.iterdir()}
+
+
+def counting(counter, fails):
+    """A test that fails in the runs with these numbers. The counter lies outside of the folder, like the clock or the network."""
+    return ("from pathlib import Path\nfrom a import f\n\n\ndef test_sometimes():\n"
+            f"    c = Path({str(counter)!r})\n    n = int(c.read_text()) + 1 if c.exists() else 1\n    c.write_text(str(n))\n"
+            f"    assert f() == 2 and n not in {fails}\n")
+
+
+def test_a_new_test_has_to_pass_every_time(tmp_path):
+    from core.qa_runner import UNSTEADY, _run_in_copy
+    (folder := tmp_path / "repo").mkdir()
+    after = project(folder, counting(tmp_path / "n", (2,)))
+    passed, output = _run_in_copy(str(folder), after, {"a.py": "def f():\n    return 1\n", "test_a.py": None})
+    assert not passed and UNSTEADY in output
+
+
+def test_what_a_test_leaves_behind_is_no_reason(tmp_path):
+    from core.qa_runner import _run_in_copy
+    (folder := tmp_path / "repo").mkdir()
+    after = project(folder, "import os\nfrom a import f\n\n\ndef test_f():\n    assert f() == 2\n    assert not os.path.exists('made')\n    open('made', 'w').close()\n")
+    assert _run_in_copy(str(folder), after, {"a.py": "def f():\n    return 1\n", "test_a.py": None})[0], "every run begins with fresh files"
+
+
+@pytest.mark.parametrize("fails, passes", [((1,), True), ((1, 2), False)])
+def test_an_older_test_gets_a_second_chance(tmp_path, fails, passes):
+    from core.qa_runner import UNSTEADY_OLD, _run_in_copy
+    (folder := tmp_path / "repo").mkdir()
+    texts = project(folder, counting(tmp_path / "n", fails))
+    passed, output = _run_in_copy(str(folder), {"a.py": texts["a.py"]}, {"a.py": "def f():\n    return 3\n"})
+    assert passed is passes and (f"{UNSTEADY_OLD} test_sometimes" in output) is passes
+
+
+async def test_with_an_unsteady_older_test_a_person_decides(bench, monkeypatch):
+    from core import swarm
+    from core.qa_runner import UNSTEADY_OLD
+
+    async def run(*args):
+        return True, f"2 passed\n\n{UNSTEADY_OLD} test_add"
+    monkeypatch.setattr(swarm, "verify_and_run_task_tests", run)
+    bench.play([GOOD])
+    task = await bench.run()
+    assert task.status == TaskStatus.PENDING and "an older test passes only sometimes" in task.result_summary
+    assert "an older test failed and then passed on the same code" in LocalGitHub.pulls[1]["body"]
+
+
+async def test_the_test_engineer_writes_the_test_that_is_missing(bench):
+    idle = GOOD.replace("from app import mul", "from app import add").replace("assert mul(2, 3) == 6", "assert add(2, 3) == 5")
+    bench.play([idle], tester=["```python tests/test_more.py\nfrom app import mul\n\n\ndef test_it():\n    assert mul(2, 3) == 6\n```"])
+    task = await bench.run()
+    assert task.status == TaskStatus.DONE, task.result_summary
+    assert "they also pass without it" in bench.models.prompts["tester"][-1] and "def test_it" in bench.show("tests/test_more.py")

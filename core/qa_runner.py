@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 from collections import deque
 from typing import Tuple, List, Dict, Optional
@@ -377,6 +378,52 @@ def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None) -> Tupl
 PROVES_NOTHING = "The new tests also pass without the change, so they do not show that it works."
 
 
+STEADY_RUNS = 1                  # how often the new tests run again after they passed. Each run takes time on a small server
+STEADY_SECONDS = 60              # unless the first run took longer than this
+UNSTEADY = ("These new tests are not steady: they passed, and then failed on exactly the same code. Something in them or in the change depends on "
+            "the time, on chance, on an order, or on what an earlier run left behind. Find it and remove it.")
+UNSTEADY_OLD = "These older tests failed and then passed on exactly the same code:"
+
+
+def _fresh(workspace_dir: str, used: str, name: str) -> str:
+    """Another copy that no test has touched. The installed packages move along, because installing them again takes minutes."""
+    copy, modules = os.path.join(os.path.dirname(used), name), os.path.join(used, "node_modules")
+    shutil.copytree(workspace_dir, copy, ignore=shutil.ignore_patterns(".git"))
+    if os.path.isdir(modules) and not os.path.exists(os.path.join(copy, "node_modules")):
+        os.rename(modules, os.path.join(copy, "node_modules"))
+    return copy
+
+
+def _only_older_failed(output: str, tests: Dict[str, str]) -> List[str]:
+    """The failed tests, if all of them are known and none is in a test file that the change touched."""
+    failed = failed_tests(output)
+    names = [f.partition("[")[0].rpartition("::")[2] for f in failed]
+    return [] if any(name in text for name in names for text in tests.values()) else failed
+
+
+def _run_steadily(workspace_dir: str, used: str, before: Dict[str, Optional[str]], after: Dict[str, Optional[str]], first: Tuple[bool, str], seconds: float) -> Tuple[bool, str]:
+    """Look at the result of the first run again. A test that passes only sometimes lets mistakes through and stops good changes."""
+    passed, output = first
+    tests = {p: text for p, text in after.items() if text is not None and is_test_file(p) and text != before.get(p)}
+    if not passed:
+        failed = _only_older_failed(output, tests)
+        if failed and seconds <= STEADY_SECONDS:
+            used = _fresh(workspace_dir, used, "again")
+            passed, second = run_test_suite(used)
+            if not passed:
+                return False, output
+            return True, f"{second}\n\n{UNSTEADY_OLD} {', '.join(failed[:10])}"
+        return False, output
+    for turn in range(STEADY_RUNS if tests and seconds <= STEADY_SECONDS else 0):
+        used = _fresh(workspace_dir, used, f"again{turn}")
+        again, second = run_test_suite(used, list(tests))
+        if not again:
+            return False, f"FAILED: {UNSTEADY}\n\n{second}"
+    if _passes_without(_fresh(workspace_dir, used, "without"), before, after):
+        output += f"\n\n{PROVES_NOTHING}"
+    return True, output
+
+
 def _passes_without(copy: str, before: Dict[str, Optional[str]], after: Dict[str, Optional[str]]) -> bool:
     """Do the tests of a change also pass on the code from before it? The copy is not needed any more after this."""
     tests = [p for p, text in after.items() if text is not None and is_test_file(p) and text != before.get(p)]
@@ -417,10 +464,11 @@ def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[
                     return False, f"FAILED: {name}: {reason}"
             if not written_tests and not find_test_files_in_dir(copy):
                 synthesize_smoke_test_if_missing(copy, files_written)
-        passed, output = run_test_suite(copy)
-        if passed and before is not None and _passes_without(copy, before, files_written):
-            output += f"\n\n{PROVES_NOTHING}"
-        return passed, output
+        start = time.monotonic()
+        first = run_test_suite(copy)
+        if before is None or not files_written:
+            return first
+        return _run_steadily(workspace_dir, copy, before, files_written, first, time.monotonic() - start)
 
 
 # Waiting for models takes the most time, and several tasks can do that at once. Installing and testing takes turns: a free server

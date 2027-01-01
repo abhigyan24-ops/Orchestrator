@@ -21,11 +21,11 @@ from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, mak
 from core.git_agent import Checks, Conflict, GitAgent, GitHubError, MergeRefused, Moved, NothingChanged, PushedMeanwhile, Unreachable, slugify
 from core.models import Task, TaskStatus
 from core.pm_llm import NoModelAvailable, Reply, call_llm, current_task, parse_json_reply
-from core.qa_runner import PROVES_NOTHING, failed_tests, check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
+from core.qa_runner import PROVES_NOTHING, UNSTEADY_OLD, failed_tests, check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
 from core.repo_map import RepoMap, excerpt, share
 from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
-from core.task_manager import TaskLost, get_task, keep_claim, other_parts, remember_files, update_task_status
+from core.task_manager import TaskLost, get_task, keep_claim, other_parts, remember_files, remember_size, update_task_status
 from db.connection import transaction
 
 HEARTBEAT_SECONDS = 60
@@ -139,6 +139,7 @@ class Run:
         self.waits = 0
         self.checks: dict = {}                          # what the examiner wrote, and which of it turned out to be wrong
         self.failed: set[str] = set()                   # versions that failed their tests, so that nobody has the same one tested again
+        self.helped = False                             # the test engineer was asked for a test that needs the change
         self.seen: dict = {}                            # what was checked of the version in the folder, for the pull request
         self.on_github = ""                             # the commit of the pull request that this run started from
         self.keep = False                               # that commit passed everything, so only something better may replace it
@@ -453,6 +454,7 @@ class Run:
         """Bring the version in the folder to GitHub. The task keeps one pull request, however often this happens."""
         t, commit, new = self.task, await self.git.head(), self.pr is None
         await keep_claim(t.id, self.claim)
+        await remember_size(t.id, self.claim, sum(line[:1] in "+-" and line[:3] not in ("+++", "---") for line in make_diff(self.before, self.after).splitlines() if line))
         if not new:
             self.check(await self.git.get_pr(self.pr[0]))
         if changed := commit != self.pushed:
@@ -685,7 +687,8 @@ async def _judge(run: Run) -> bool:
     diff, writer = make_diff(run.before, run.after), run.writer
     passed, output = await verify_and_run_task_tests(run.folder, run.after, run.before)
     await run.step("tests", f"Tests {'passed' if passed else 'failed'}", output)
-    run.failing, run.seen = not passed, {"tests": (passed, output), "idle": output.endswith(PROVES_NOTHING)}
+    run.failing, run.seen = not passed, {"tests": (passed, output), "idle": output.endswith(PROVES_NOTHING),
+                                         "unsteady": passed and UNSTEADY_OLD in output[-3000:]}
     if not passed:
         await run.rejected("tests_failed")
         run.failed.add(run.version())
@@ -707,6 +710,17 @@ async def _judge(run: Run) -> bool:
         return False
 
     run.seen["examined"] = EXAMINER
+    if run.seen["idle"] and not run.checks.get("passed") and more and not run.helped and run.specialist != "docs":
+        # Nothing shows yet that the change does what it should. One test that fails without it is enough.
+        run.helped, tests = True, dict(run.after)
+        await _add_tests(run, diff, writer.model.family, IDLE_TESTS)
+        if run.after != tests:
+            try:
+                await run.git.commit_changes(f"Task #{run.task.id}: a test that needs the change")
+            except NothingChanged:
+                pass
+            else:
+                return await _judge(run)
 
     # Review by another family of models. A diff hides what is just outside of it, such as an import. Small files are shown in full as well.
     whole = "\n\n".join(f"=== {p} ===\n{text}" for p, text in run.after.items() if text is not None)
@@ -873,11 +887,15 @@ async def _analyse(run: Run, diff: str) -> str:
     return f"\n\nAnalysis by a colleague:\n{reply.text}"
 
 
-async def _add_tests(run: Run, diff: str, writer_family: str) -> None:
+IDLE_TESTS = ("\n\nThe change already has tests, but they also pass without it, so they show nothing. Write one that fails on the old code and passes "
+              "with the change: call what is new, or what was wrong before.")
+
+
+async def _add_tests(run: Run, diff: str, writer_family: str, note: str = "") -> None:
     """The test engineer steps in when the developer delivered no tests. A failure here does not stop the task."""
     messages = [
         {"role": "system", "content": f"{WORKER_PROMPT}\n\n{team.ROLES['tester'].advice}"},
-        {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\nFiles:\n{run.show_files(run.room(diff[:20_000]), run.text)}"},
+        {"role": "user", "content": f"{run.text}\n\nThe change:\n{diff[:20_000]}\n\nFiles:\n{run.show_files(run.room(diff[:20_000]), run.text)}{note}"},
     ]
     try:
         try:
@@ -909,6 +927,8 @@ async def _deliver(run: Run, approved: Optional[bool], review: str, output: str)
     elif not run.checks.get("passed") and examiner.language_of(p for p, text in run.after.items() if text is not None) and \
             (run.seen.get("idle") or not any(is_test_file(p) for p in run.after)):
         ask.append("nothing tests what it does")
+    if run.seen.get("unsteady"):
+        ask.append("an older test passes only sometimes, so nobody can say whether the change is the reason")
     if approved is None:
         ask.append(f"no second model reviewed it ({review})")
     if not await settings.get("auto_merge"):

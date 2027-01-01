@@ -84,6 +84,8 @@ def report(seen: dict, checks: dict, attempt: int, before: dict[str, Optional[st
             missing.append(none)
     if seen.get("idle"):
         missing.append("the new tests also pass without the change, so they do not show that it works")
+    if seen.get("unsteady"):
+        missing.append("an older test failed and then passed on the same code")
     for files, what in ((switched_off(before, after), "tests are skipped"), (fewer_checks(before, after), "older tests check less than before"),
                         (swallowed_errors(before, after), "errors are caught and ignored")):
         if files:

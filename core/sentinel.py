@@ -95,7 +95,7 @@ Reject the change if:
 4. Its tests do not check the new behaviour, or existing tests were weakened to make them pass.
 5. It opens a security hole.
 
-Do not reject for style, naming or taste, and do not ask for extras. The tests were already run and passed.
+Do not reject for style, naming or taste, do not ask for extras, and do not reject for a problem that was there before this change. The tests were already run and passed.
 Before you reject, check your reason against the diff once more. Name the exact line and an example of what goes wrong. If you cannot, approve.
 
 Answer with JSON only: {"status": "APPROVED" or "REJECTED", "feedback": "what is wrong, in which file, and how to fix it", "proof": "..."}

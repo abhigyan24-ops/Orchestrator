@@ -267,6 +267,8 @@ pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; 
 .draft li button { min-height: 2rem; padding: .15rem .7rem; font-size: .875rem; box-shadow: none; }
 .approve { position: sticky; bottom: 1rem; padding: 1rem 1.15rem; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-high); }
 .approve .tools { margin: .75rem 0 0; }
+.when { display: flex; align-items: center; gap: .6rem; margin-bottom: .6rem; font-weight: 500; }
+.when select { width: auto; }
 
 /* Lists and tables on the other pages */
 .panel > li { display: grid; grid-template-columns: minmax(12rem, 5fr) minmax(0, 6fr) 15.5rem; align-items: center; gap: .35rem 1.5rem; padding: .9rem 1.15rem; }
@@ -308,6 +310,7 @@ meter { width: 6rem; vertical-align: middle; }
 .marks { display: flex; gap: 3px; margin-top: .3rem; }
 .marks i { width: 1rem; height: .5rem; border-radius: 2px; background: var(--line); }
 .marks .yes { background: var(--good); }
+.scroll + .scroll { margin-top: 1rem; }
 .results tbody th { min-width: 14rem; }
 .results th small { display: block; font-weight: 400; }
 .results td { white-space: nowrap; }

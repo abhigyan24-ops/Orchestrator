@@ -1,16 +1,16 @@
 import re
 from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from bench import board as scoreboard
 from db.connection import get_connection
-from core import agents, context_manager, events, issues, planner, plans, pm_llm, recording, settings, team
+from core import agents, context_manager, events, issues, planner, plans, pm_llm, recording, results, settings, team
 from core.git_agent import Conflict, GitAgent, extract_owner_repo
 from core.models import TaskStatus
 from core.encryption import encrypt_key
 from core.router import router as model_router
-from core.task_manager import TASK_COLUMNS, TaskLost, WITH_DEPENDENCIES, add_task, ask_for_change, cancel_task, get_task, make_it_fit, retry_task, update_task_status
+from core.task_manager import TASK_COLUMNS, TaskLost, WITH_DEPENDENCIES, add_task, ask_for_change, cancel_task, get_task, make_it_fit, retry_task, start_now, update_task_status
 from core.workers import sync_pull_requests, workers
 from mcp_server.auth import verify_token
 
@@ -72,6 +72,7 @@ class DraftEdit(BaseModel):
 
 class PlanApproval(BaseModel):
     version: int
+    start_at: Optional[AwareDatetime] = None
 
 
 DEFAULT_USER_ID = "owner"
@@ -269,7 +270,7 @@ async def edit_draft(plan_id: int, req: DraftEdit):
 @router.post("/plans/{plan_id}/approve")
 async def approve_plan(plan_id: int, req: PlanApproval):
     """Create the tasks. The version makes sure that the person approves the draft they are looking at."""
-    return {"tasks": [t.id for t in await _plan(plans.approve(plan_id, req.version))]}
+    return {"tasks": [t.id for t in await _plan(plans.approve(plan_id, req.version, req.start_at))]}
 
 
 @router.get("/plans/{plan_id}/recording")
@@ -337,6 +338,11 @@ async def _act(action, task_id: int, *args, **kwargs):
 @router.post("/tasks/{task_id}/retry")
 async def retry_one_task(task_id: int):
     return await _act(retry_task, task_id)
+
+
+@router.post("/tasks/{task_id}/now")
+async def start_task_now(task_id: int):
+    return await _act(start_now, task_id)
 
 
 @router.post("/tasks/{task_id}/change")
@@ -458,6 +464,12 @@ async def toggle_easy_tasks(req: SwarmToggle):
 def get_scoreboard():
     """How the coding tools and models did on the same tasks. Saved results only: nothing is measured here."""
     return scoreboard.overview()
+
+
+@router.get("/results")
+async def get_results():
+    """How the team's own work ended, by kind and by size."""
+    return await results.overview()
 
 
 class ProjectContextUpdate(BaseModel):

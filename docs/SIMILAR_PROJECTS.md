@@ -84,12 +84,15 @@ A [study](https://arxiv.org/html/2509.13941) looked at 150 failed tasks by hand.
 | 2 | See skipped tests, weaker tests and ignored errors | Study of failures | Costs no model request | **Built** |
 | 3 | Do not test the same wrong version twice | Study of failures | Small local models did that with 11 of 142 versions in our saved runs, Groq's models with none of 41 | **Built** |
 | 4 | Run the new tests on the old code too. They have to fail there | mini-swe-agent ("reproduce the problem") | A test that passes with and without the change proves nothing. It found such a test in our own test data on the first day | **Built** |
-| 5 | Run new tests several times and notice unsteady ones | KubeStellar | A test that passes by luck is worse than none | Next |
-| 6 | Show the share of accepted work by kind and size of task | KubeStellar, .NET | Shows what to give to the team, and what not | Next |
-| 7 | Split tasks that will become too large | .NET | Small changes are accepted more often | After 6, when our own numbers say the same |
-| 8 | Work at night, when the free quota is unused | OpenHands | The daily quota is lost otherwise | Later |
-| 9 | Test several finished changes together | Gas Town | Only worth it with many tasks at once | Later |
+| 5 | Run new tests twice, and failed older tests once more | KubeStellar | A test that passes by luck is worse than none | **Built** |
+| 6 | Show the share of merged work by kind and size of task | KubeStellar, .NET | Shows what to give to the team, and what not | **Built** |
+| 7 | Keep tasks small, at about 100 changed lines | .NET | Small changes are accepted more often | **Built**, as a rule for the project head |
+| 8 | Ask for a test that shows the bug | mini-swe-agent | The right problem was found when a test fails before and passes after | **Built** |
+| 9 | Do not reject a change for an older problem | PR-Agent | A reviewer should judge this change only | **Built** |
+| 10 | Start at night, when the free quota is unused | OpenHands | The daily quota is lost otherwise | **Built** |
+| 11 | Repeat a job every night or every week | OpenHands, Open SWE | Needs a rule for who approves the result | Later |
+| 12 | Test several finished changes together | Gas Town | Only worth it with many tasks at once. Ours are merged one after the other, each tested on the newest code | Later |
 
 **Not planned:** instruction files written by a model (tip 6), more roles without proof that they help, a framework, and dozens of agents at once, which a free quota cannot feed.
 
-Ideas 1 to 4 make the result easier to trust. They are not expected to solve more tasks: in the saved runs, idea 2 found nothing and raised no false alarm. Whether the team got better is measured separately, see [RESEARCH.md](RESEARCH.md#what-came-out-of-it).
+Ideas 1 to 6 and 10 make the result easier to trust or the work easier to plan. Ideas 7 to 9 change what the models are told, and nobody knows yet whether that helps: it was not measured. Whether the team got better is measured separately, see [RESEARCH.md](RESEARCH.md#what-came-out-of-it).

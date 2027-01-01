@@ -43,6 +43,7 @@ Rules:
 - Do only what the task asks. Keep the project's language, structure, style and existing behaviour.
 - Use only packages the project already has, unless the task needs a new one. Then add it to requirements.txt or package.json.
 - Add or update tests that check the new behaviour with real assertions. Python: tests/test_*.py for pytest. JavaScript: *.test.js that `node --test` can run, unless the project has its own test script. Load `test` from `node:test`, and load the project's files the way the project does.
+- At least one of your tests has to fail without your change. When the task is about a bug, that test shows the bug.
 - Keep how existing files are loaded: a file with `module.exports` stays like that.
 - Never weaken or remove an existing test to make it pass.
 - No placeholders, no TODO, no shell commands. There are no tools here and nobody runs commands for you: answer with the code blocks right away."""

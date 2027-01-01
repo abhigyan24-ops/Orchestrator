@@ -92,6 +92,7 @@ async def get_next_task(
             WHERE id = (
                 SELECT id FROM tasks
                 WHERE project_id = $3 AND status = 'ready' AND assigned_tool IS NULL AND complexity_score <= $4
+                    AND (start_at IS NULL OR start_at <= NOW())
                 ORDER BY created_at ASC, id ASC
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
@@ -423,12 +424,12 @@ async def claim_for_swarm() -> Optional[Tuple[int, str]]:
             UPDATE tasks SET status = 'in_progress', assigned_tool = $1, claim_token = $2, updated_at = NOW()
             WHERE id = (
                 SELECT t.id FROM tasks t
-                WHERE t.status = 'ready' AND t.repo_url IS NOT NULL AND NOT EXISTS (
+                WHERE t.status = 'ready' AND t.repo_url IS NOT NULL AND (t.start_at IS NULL OR t.start_at <= NOW()) AND NOT EXISTS (
                     SELECT 1 FROM tasks o
                     WHERE lower(o.repo_url) = lower(t.repo_url)
                         AND (cardinality(t.files) = 0 OR cardinality(o.files) = 0 OR t.files && o.files)
                         AND (o.status = 'in_progress' AND o.claim_token IS NOT NULL
-                             OR o.status = 'ready' AND (o.created_at, o.id) < (t.created_at, t.id))
+                             OR o.status = 'ready' AND (o.start_at IS NULL OR o.start_at <= NOW()) AND (o.created_at, o.id) < (t.created_at, t.id))
                 )
                 ORDER BY t.created_at, t.id LIMIT 1
                 FOR UPDATE SKIP LOCKED
@@ -448,6 +449,19 @@ async def keep_claim(task_id: int, claim: str) -> None:
             "UPDATE tasks SET updated_at = NOW() WHERE id = $1 AND claim_token = $2 RETURNING id", task_id, claim)
     if not held:
         raise TaskLost(f"Task {task_id} is no longer held by this run.")
+
+
+async def remember_size(task_id: int, claim: str, lines: int) -> None:
+    async with transaction() as c:
+        await c.execute("UPDATE tasks SET lines = $3 WHERE id = $1 AND claim_token = $2", task_id, claim, lines)
+
+
+async def start_now(task_id: int) -> None:
+    """Do not wait for the hour that somebody chose. The tasks it waits for still come first."""
+    async with transaction() as c:
+        if not await c.fetchval("UPDATE tasks SET start_at = NULL WHERE id = $1 AND start_at > NOW() RETURNING id", task_id):
+            raise ValueError(f"Task #{task_id} does not wait for a time.")
+        await events.record(task_id, "status", "You said that it can start now", conn=c)
 
 
 async def remember_files(task_id: int, claim: str, files: Iterable[str]) -> None:
