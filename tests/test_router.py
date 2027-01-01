@@ -1,10 +1,8 @@
 import asyncio
-import types
 
-import litellm
 import pytest
 
-from core import pm_llm, router as router_module
+from core import chat, pm_llm, router as router_module
 from core.router import Model, Router, family, parse_model_list, strength
 
 STRONG, SMALL, OTHER = Model("nvidia", "z-ai/glm-5", 100_000), Model("groq", "openai/gpt-oss-20b", 100_000), Model("gemini", "gemini-3.8-flash", 100_000)
@@ -68,10 +66,8 @@ def test_only_free_text_models_are_used():
     assert router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-embed-8b") and not router_module.NOT_FOR_CODE.search("nvidia/nemotron-3.5-lightning-30b-a3b")
 
 
-def answer(text):
-    return types.SimpleNamespace(
-        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=text))],
-        usage=types.SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+def answer(text, ended=""):
+    return chat.Answer(text, ended, prompt_tokens=10, completion_tokens=5)
 
 
 class Error(Exception):
@@ -84,17 +80,17 @@ class Error(Exception):
 async def test_a_failing_model_rests_and_the_next_one_answers(db_conn, monkeypatch):
     r, asked = make(STRONG, OTHER, monkeypatch=monkeypatch), []
 
-    def completion(model, **options):
+    async def completion(model, **options):
         asked.append(model)
         if "glm" in model:
             raise Error(429, "Please try again in 2m30.5s")
         return answer("hello")
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     messages = [{"role": "user", "content": "hi"}]
     assert (await pm_llm.call_llm(messages, "head")).text == "hello"
     assert (await pm_llm.call_llm(messages, "head")).model == OTHER
-    assert asked == ["openai/z-ai/glm-5", "openai/gemini-3.8-flash", "openai/gemini-3.8-flash"]
+    assert asked == ["z-ai/glm-5", "gemini-3.8-flash", "gemini-3.8-flash"]
     assert 140 < r.next_free_in() < 151
     rows = await db_conn.fetch("SELECT provider, ok, prompt_tokens FROM llm_calls ORDER BY id")
     assert [tuple(x) for x in rows] == [("nvidia", False, 0), ("gemini", True, 10), ("gemini", True, 10)]
@@ -104,10 +100,10 @@ async def test_a_failing_model_rests_and_the_next_one_answers(db_conn, monkeypat
 async def test_when_nothing_is_left_the_error_says_whether_waiting_helps(monkeypatch):
     make(STRONG, monkeypatch=monkeypatch)
 
-    def completion(**options):
+    async def completion(**options):
         raise Error(429)
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     for _ in range(2):   # the second time the model is resting and is not even asked
         with pytest.raises(pm_llm.NoModelAvailable) as e:
             await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")
@@ -124,12 +120,12 @@ async def test_a_limit_per_minute_is_waited_for_and_a_long_one_is_not(monkeypatc
     monkeypatch.setattr(pm_llm, "SHORT_WAIT_SECONDS", 5)
     messages, waits = [{"role": "user", "content": "hi"}], ["0.1s", "0.1s"]
 
-    def completion(**options):
+    async def completion(**options):
         if waits:
             raise Error(429, f"Please try again in {waits.pop()}")
         return answer("hello")
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     assert (await pm_llm.call_llm(messages, "head")).text == "hello" and waits == []
     waits.append("10m")
     with pytest.raises(pm_llm.NoModelAvailable) as e:
@@ -146,17 +142,17 @@ async def test_a_model_that_may_only_write_little_gets_the_short_jobs(db_conn, m
     talker, writer = Model("groq", "qwen/qwen3.8-27b", 100_000), Model("groq", "openai/gpt-oss-120b", 100_000)
     asked, messages = [], [{"role": "user", "content": "hi"}]
 
-    def completion(model, max_tokens, **options):
+    async def completion(model, max_tokens, **options):
         asked.append((model.split("/")[-1], max_tokens))
         if "qwen" in model and max_tokens > 1000:
-            raise Error(429, TOO_LARGE + "output tokens per minute (OTPM): Limit 1000, Requested 3098. Reduce max_tokens and try again.")
+            raise Error(413, TOO_LARGE + "output tokens per minute (OTPM): Limit 1000, Requested 3098. Reduce max_tokens and try again.")
         return answer("fine")
 
     async def who(role, avoid_family=""):
         asked.clear()
         return (await pm_llm.call_llm(messages, role, avoid_family=avoid_family)).model
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     r = make(talker, writer, monkeypatch=monkeypatch, groq=8000)
     assert await who("reviewer", "gpt") == talker and asked == [("qwen3.8-27b", 7700), ("qwen3.8-27b", 1000)]      # at once, without a pause
     assert r.used_today(talker)[0] == 2                                                                            # both count towards the quota
@@ -173,16 +169,14 @@ async def test_a_model_that_may_only_write_little_gets_the_short_jobs(db_conn, m
 async def test_a_model_that_thought_until_the_end_is_asked_to_think_less(db_conn, monkeypatch, first):
     writer, asked = Model("groq", "openai/gpt-oss-120b", 100_000), []
 
-    def completion(**options):
-        asked.append(options.get("extra_body"))
-        response = answer("done" if options.get("extra_body") else first)
-        response.choices[0].finish_reason = "stop" if options.get("extra_body") else "length"
-        return response
+    async def completion(**options):
+        asked.append(options.get("reasoning_effort"))
+        return answer("done", "stop") if asked[-1] else answer(first, "length")
 
     r = make(writer, monkeypatch=monkeypatch)
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     reply = await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
-    assert (reply.text, reply.finished) == ("done", True) and asked == [None, {"reasoning_effort": "low"}]
+    assert (reply.text, reply.finished) == ("done", True) and asked == [None, "low"]
     assert not r.is_resting(writer) and r.used_today(writer)[0] == 2
 
 
@@ -191,14 +185,14 @@ async def test_a_model_that_thought_until_the_end_is_asked_to_think_less(db_conn
 async def test_a_model_that_calls_a_tool_is_told_that_there_is_none(db_conn, monkeypatch, name):
     writer, asked = Model("groq", name, 100_000), []
 
-    def completion(**options):
+    async def completion(**options):
         asked.append(options["messages"])
         if len(asked) == 1:
-            raise litellm.BadRequestError("Tool choice is none, but model called a tool", name, "groq")
+            raise Error(400, "Tool choice is none, but model called a tool")
         return answer("done")
 
     r = make(writer, monkeypatch=monkeypatch)
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")).text == "done"
     assert "no tools" in asked[1][-1]["content"] and len(asked[0]) == 1 and not r.is_resting(writer)
 
@@ -207,15 +201,13 @@ async def test_a_model_that_calls_a_tool_is_told_that_there_is_none(db_conn, mon
 async def test_a_second_failure_counts_once(db_conn, monkeypatch):
     writer, asked, failures = Model("groq", "openai/gpt-oss-120b", 100_000), [], []
 
-    def completion(**options):
+    async def completion(**options):
         asked.append(options)
-        response = answer("")
-        response.choices[0].finish_reason = "length"
-        return response
+        return answer("", "length")
 
     r = make(writer, monkeypatch=monkeypatch)
     monkeypatch.setattr(r, "failed", lambda model, *rest: failures.append(model))
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     with pytest.raises(pm_llm.NoModelAvailable):
         await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
     assert len(asked) == 2 and failures == [writer]
@@ -225,28 +217,26 @@ async def test_a_second_failure_counts_once(db_conn, monkeypatch):
 async def test_a_request_that_can_never_fit_is_not_waited_for(monkeypatch):
     asked = []
 
-    def completion(**options):
+    async def completion(**options):
         asked.append(options)
-        raise Error(429, TOO_LARGE + "tokens per minute (TPM): Limit 8000, Requested 9000, please reduce your message size and try again.")
+        raise Error(413, TOO_LARGE + "tokens per minute (TPM): Limit 8000, Requested 9000, please reduce your message size and try again.")
 
     r = make(STRONG, monkeypatch=monkeypatch)
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     with pytest.raises(pm_llm.NoModelAvailable, match="too large") as e:
         await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
     assert not e.value.temporary and len(asked) == 1 and not r.is_resting(STRONG)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason,finished", [("stop", True), ("length", False), (None, False)])
+@pytest.mark.parametrize("reason,finished", [("stop", True), ("length", False), ("", False)])
 async def test_an_answer_says_whether_it_was_cut_off(monkeypatch, reason, finished):
     make(STRONG, monkeypatch=monkeypatch)
 
-    def completion(**options):
-        response = answer("hello")
-        response.choices[0].finish_reason = reason
-        return response
+    async def completion(**options):
+        return answer("hello", reason)
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")).finished == finished
 
 
@@ -254,10 +244,10 @@ async def test_an_answer_says_whether_it_was_cut_off(monkeypatch, reason, finish
 async def test_a_refused_key_is_named_and_not_waited_for(monkeypatch):
     make(STRONG, monkeypatch=monkeypatch)
 
-    def completion(**options):
+    async def completion(**options):
         raise Error(401, "This key is not valid")
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     with pytest.raises(pm_llm.NoModelAvailable, match="This key is not valid") as e:
         await pm_llm.call_llm([{"role": "user", "content": "hi"}], "backend")
     assert not e.value.temporary
@@ -268,7 +258,11 @@ async def test_the_smallest_models_never_judge_while_the_team_has_better_ones(mo
     tiny = Model("groq", "allam-2-7b", 100_000)
     r = make(STRONG, tiny, monkeypatch=monkeypatch)
     monkeypatch.setattr(pm_llm, "SHORT_WAIT_SECONDS", 5)
-    monkeypatch.setattr(litellm, "completion", lambda **options: answer("fine"))
+
+    async def completion(**options):
+        return answer("fine")
+
+    monkeypatch.setattr(chat, "complete", completion)
 
     async def who(role, **options):
         return (await pm_llm.call_llm([{"role": "user", "content": "hi"}], role, **options)).model
@@ -297,7 +291,7 @@ def test_when_a_model_is_free_for_a_request():
 
 
 def test_the_reason_of_a_refusal_is_not_cut_off():
-    text = 'litellm.RateLimitError: RateLimitError: GroqException - {"error":{"message":"%soutput tokens per minute (OTPM): Limit 1000, Requested 3098.","type":"tokens"}}\n'
+    text = '{"error":{"message":"%soutput tokens per minute (OTPM): Limit 1000, Requested 3098.","type":"tokens"}}\n'
     assert pm_llm.said(text % TOO_LARGE) == "Request too large for model `x` on output tokens per minute (OTPM): Limit 1000, Requested 3098."
     assert pm_llm.said("Connection refused") == "Connection refused" and len(pm_llm.said("x" * 900)) == 300
 
@@ -322,7 +316,7 @@ def test_one_refused_key_rests_the_whole_provider():
 def test_a_provider_that_hangs_is_asked_last_for_a_while():
     twin = Model("nvidia", "moonshotai/kimi-k3")
     r = make(STRONG, twin, OTHER)
-    r.failed(STRONG, 408, "litellm.Timeout: Connection timed out after None seconds.", None)
+    r.failed(STRONG, 408, "No answer within 90 seconds.", None)
     assert r.candidates() == [OTHER, twin]
     r.succeeded(twin)
     assert r.candidates()[0] == twin
@@ -384,13 +378,13 @@ async def test_after_a_failure_another_provider_is_asked(db_conn, monkeypatch):
     make(*many, SMALL, monkeypatch=monkeypatch)
     asked = []
 
-    def completion(model, **options):
+    async def completion(model, **options):
         asked.append(model)
         if "gemini" in model:
             raise Error(503)
         return answer("hello")
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     assert (await pm_llm.call_llm([{"role": "user", "content": "hi"}], "head")).model == SMALL and len(asked) == 2
 
 
@@ -398,25 +392,23 @@ async def test_after_a_failure_another_provider_is_asked(db_conn, monkeypatch):
 
 def play(monkeypatch, *models, after=0.05, **behaviour):
     """Each model waits for some seconds, and then answers or fails. Returns the router and the names in the order they were asked."""
-    import time
     r, asked = make(*models, monkeypatch=monkeypatch), []
     monkeypatch.setattr(pm_llm, "BACKUP_AFTER_SECONDS", after)
 
-    def completion(model, **options):
+    async def completion(model, **options):
         name = next(n for n in behaviour if n in model)
         asked.append(name)
         seconds, result = behaviour[name]
-        time.sleep(seconds)
+        await asyncio.sleep(seconds)
         if isinstance(result, Exception):
             raise result
         return answer(result)
 
-    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(chat, "complete", completion)
     return r, asked
 
 
 async def late_calls():
-    import asyncio
     await asyncio.gather(*pm_llm._late, return_exceptions=True)
     await asyncio.sleep(0)
 

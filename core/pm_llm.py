@@ -2,23 +2,16 @@
 import asyncio
 import contextvars
 import json
-import os
 import re
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 
-import litellm
-
-from core import events
+from core import chat, events
 from core.router import Model, router
 from core.team import ROLES
 from db.connection import transaction
-
-litellm.telemetry = False
-litellm.suppress_debug_info = True
 
 LLM_TIMEOUT_SECONDS = 90      # overloaded models hang, and another provider is usually free
 ANSWER_TOKENS = 3000          # room kept for the answer when a model is chosen
@@ -26,9 +19,6 @@ BRIEF_TOKENS = 1000           # enough for a verdict, an analysis or a list of f
 MAX_MODELS_PER_CALL = 8
 BACKUP_AFTER_SECONDS = 20     # then a second provider is asked as well, and the first good answer counts
 SHORT_WAIT_SECONDS = 90       # free plans have limits per minute. Waiting for those costs less than starting the task again
-
-# Calls that hang must not take the threads that git and the tests need. On a small server there are only five of those.
-_threads = ThreadPoolExecutor(32, "model")
 
 # Who is thinking right now, for the control room: key -> {role, model, task_id}
 at_work: dict[object, dict] = {}
@@ -72,17 +62,16 @@ def parse_json_reply(text: str) -> dict:
 
 
 def said(message: str) -> str:
-    """The provider's own sentence, without the frame that LiteLLM puts around it and without the number of the account."""
+    """The provider's own sentence, without the JSON around it and without the number of the account."""
     sentence = re.search(r'"message":\s*"((?:[^"\\]|\\.)*)"', message)
     return re.sub(r" in organization `[^`]*`( service tier `[^`]*`)?", "", sentence[1] if sentence else message)[:300]
 
 
 def retry_after(error: Exception) -> Optional[float]:
     """How long the provider asks us to wait, from the header or from the message."""
-    headers = getattr(getattr(error, "response", None), "headers", None) or {}
     try:
-        return float(headers["retry-after"])
-    except (KeyError, TypeError, ValueError):
+        return float(getattr(error, "wait", ""))
+    except ValueError:
         pass
     match = re.search(r"(?:try again in|retry in|retryDelay\W+)\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:([\d.]+)s)?", str(error))
     if not match or not any(match.groups()):
@@ -95,32 +84,26 @@ def retry_after(error: Exception) -> Optional[float]:
 THINKS = re.compile(r"gpt-oss")
 
 
-def _complete(model: Model, messages: list[dict], require_json: bool, tokens: int, brisk: bool = False):
-    """One blocking request to one model. `brisk`: with little thinking, so that there is room for the answer."""
+async def _complete(model: Model, messages: list[dict], require_json: bool, tokens: int, brisk: bool = False) -> chat.Answer:
+    """One request to one model. `brisk`: with little thinking, so that there is room for the answer."""
     provider = router.providers[model.provider]
-    options = {"messages": messages, "timeout": LLM_TIMEOUT_SECONDS, "api_key": provider.key, "num_retries": 0}
-    if model.provider == "ollama":
-        # Ollama's own API is used because the OpenAI-compatible one silently cuts long prompts.
-        options |= {"model": f"ollama_chat/{model.name}", "num_ctx": model.context, "timeout": 600,
-                    "max_tokens": 4096,   # small models sometimes never stop
-                    "api_base": re.sub(r"/v1/?$", "", os.environ["PRIMARY_PM_URL"].strip())}
-    elif provider.base_url:
-        options |= {"model": f"openai/{model.name}", "api_base": provider.base_url}
-    else:
-        options["model"] = f"{model.provider}/{model.name}"
+    options = {"provider": provider.name, "url": provider.base_url, "key": provider.key, "model": model.name, "messages": messages,
+               "seconds": LLM_TIMEOUT_SECONDS}
+    if provider.name == "ollama":
+        options |= {"seconds": 600, "context": model.context, "max_tokens": 4096}        # small models sometimes never stop
     if provider.request_limit:
         # Groq counts the reserved answer against the limit per minute.
         options["max_tokens"] = min(max(1000, router.limit(model) - tokens - 300), router.answer_limit(model))
     if brisk and THINKS.search(model.name):
-        options["extra_body"] = {"reasoning_effort": "low"}
+        options["reasoning_effort"] = "low"
     if require_json:
         try:
-            return litellm.completion(**options, response_format={"type": "json_object"})
-        except (litellm.BadRequestError, litellm.UnsupportedParamsError) as e:
-            if isinstance(e, litellm.ContextWindowExceededError):
+            return await chat.complete(**options, as_json=True)
+        except chat.Refused as e:
+            if e.status_code not in (400, 422):
                 raise
             # Not every free model has a JSON mode. The prompt asks for JSON as well.
-    return litellm.completion(**options)
+    return await chat.complete(**options)
 
 
 async def _log(role: str, model: Model, started: float, usage=None, error: str = "") -> Optional[int]:
@@ -161,7 +144,7 @@ class _Again(Exception):
         self.usage = usage
 
 
-async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int, answer: int, brisk: bool = False) -> Reply:
+async def _ask(model: Model, messages: list[dict], role: str, require_json: bool, tokens: int, room: int, brisk: bool = False) -> Reply:
     """One call to one model. The router and the log learn how it went, even when nobody waits for the answer any more.
 
     Two mistakes have nothing to do with a limit, so the model is asked once more at once (`brisk`) and does not have to rest: it thought
@@ -169,12 +152,10 @@ async def _ask(model: Model, messages: list[dict], role: str, require_json: bool
     """
     started = time.monotonic()
     try:
-        response = await asyncio.get_running_loop().run_in_executor(_threads, _complete, model, messages, require_json, tokens, brisk)
-        text = response.choices[0].message.content
-        cut_off = THINKS.search(model.name) and (getattr(response.choices[0], "finish_reason", "") == "length" or not (text or "").strip())
-        if cut_off and not brisk:
-            raise _Again("The answer was cut off, because the model thought for too long.", getattr(response, "usage", None))
-        if not (text or "").strip():
+        answer = await _complete(model, messages, require_json, tokens, brisk)
+        if not brisk and THINKS.search(model.name) and (answer.ended == "length" or not answer.text.strip()):
+            raise _Again("The answer was cut off, because the model thought for too long.", answer)
+        if not answer.text.strip():
             raise ValueError("The model returned an empty answer.")
     except Exception as e:
         message = str(e)
@@ -182,22 +163,18 @@ async def _ask(model: Model, messages: list[dict], role: str, require_json: bool
             await _log(role, model, started, getattr(e, "usage", None), message)
             router.started(model)
             more = [] if isinstance(e, _Again) else [{"role": "user", "content": "There are no tools here. Do not call one. Write your answer as text."}]
-            return await _ask(model, [*messages, *more], role, require_json, tokens, answer, brisk=True)
-        # Groq reports a request that can never fit as if there were too many of them. Waiting does not make it smaller.
-        too_large = isinstance(e, litellm.ContextWindowExceededError) or "request too large" in message.lower()
-        status = 413 if too_large else int(getattr(e, "status_code", 0) or 0)
+            return await _ask(model, [*messages, *more], role, require_json, tokens, room, brisk=True)
+        status = getattr(e, "status_code", 0)
         router.failed(model, status, message, retry_after(e))
         await _log(role, model, started, error=message)
-        if (shorter := SHORTER.search(message)) and router.shorten(model, int(shorter[1])) and router.answer_limit(model) >= answer:
+        if (shorter := SHORTER.search(message)) and router.shorten(model, int(shorter[1])) and router.answer_limit(model) >= room:
             print(f"LLM: {model.id} may write only {shorter[1]} tokens at a time. Asking again for a shorter answer.")
             router.started(model)
-            return await _ask(model, messages, role, require_json, tokens, answer, brisk)
+            return await _ask(model, messages, role, require_json, tokens, room, brisk)
         print(f"LLM: {model.id} failed ({status or type(e).__name__}).")
         raise _Failed(f"{model.id}: {said(message)}", status in (0, 429) or status >= 500)
     router.succeeded(model)
-    # LiteLLM says "stop" for every answer of Ollama, also for one that was cut off.
-    finished = getattr(response.choices[0], "finish_reason", "") == "stop" and model.provider != "ollama"
-    return Reply(text, model, await _log(role, model, started, getattr(response, "usage", None)), finished)
+    return Reply(answer.text, model, await _log(role, model, started, answer), answer.ended == "stop")
 
 
 def _forget(call: asyncio.Task) -> None:

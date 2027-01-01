@@ -1,4 +1,5 @@
 """Asks the provider about a key, so that nobody has to guess why it does not work."""
+import asyncio
 import html
 import json
 import re
@@ -16,6 +17,9 @@ ASK = {
     "github pat": ("GitHub", "https://api.github.com/user"),
 }
 BY_QUESTION = ("nvidia", "sambanova")     # only a question to a model shows whether the key works
+MODELS_ASKED = 4                          # at the same time. Free models can hang, or be closed to an account
+SECONDS = 20
+PAYMENT = re.compile(r"payment method|(?:insufficient|not enough) (?:credit|balance|funds)|add (?:more )?credits", re.I)
 WHO = {"User-Agent": "orchestrator/1.0"}  # some providers turn away programs that do not say what they are
 
 
@@ -42,11 +46,14 @@ def words(status: int, text: str, key: str = "") -> str:
 
 def verdict(name: str, status: int, text: str) -> str:
     """
-    "good" or "wrong" when the provider looked at the key. "blocked" when its front door turned this server away
-    before that: such an answer is a web page and not JSON, and it says nothing about the key. Otherwise "unknown".
+    "good" or "wrong" when the provider looked at the key, and "unpaid" when it knows the key but wants money first.
+    "blocked" when its front door turned this server away before that: such an answer is a web page and not JSON,
+    and it says nothing about the key. Otherwise "unknown".
     """
-    if status == 200:
+    if status in (200, 429):              # a used-up quota belongs to a key that is accepted
         return "good"
+    if status == 402 or (status in (400, 401, 403) and PAYMENT.search(text)):
+        return "unpaid"
     if status not in (401, 403) and not (name == "gemini" and status == 400):
         return "unknown"
     try:
@@ -61,13 +68,19 @@ async def ask(name: str, key: str) -> tuple[str, str]:
     label, url = ASK[name]
     try:
         status, text = await _ask(name, url, key)
-    except (aiohttp.ClientError, TimeoutError, ValueError, LookupError):
+    except (aiohttp.ClientError, TimeoutError, ValueError, LookupError) as e:
+        if isinstance(e, TimeoutError) and name in BY_QUESTION:
+            return "unknown", f"{label} did not answer within {SECONDS} seconds. It refuses a wrong key at once, so this one is probably fine, and its models are only slow right now."
         return "unknown", f"{label} could not be asked whether the key works."
     kind, answer = verdict(name, status, text), words(status, text, key)
+    number = re.search(r"Ray ID:\s*(?:<[^>]*>\s*)*([0-9a-f]{16})", text)          # its support can look up with it why this happened
     return kind, {
         "good": f"{label} accepted the key.",
         "wrong": f"{label} does not accept this key. Its answer: “{answer}”.",
-        "blocked": f"{label} turns this server away before it looks at the key, so the key may be fine. Its answer: “{answer}”.",
+        "unpaid": f"{label} knows the key, but its models only answer after you add a payment method there. You do not have to: "
+                  f"the team leaves {label} out and uses the others. Its answer: “{answer}”.",
+        "blocked": f"{label} turns this server away before it looks at the key, so the key may be fine. Its answer: “{answer}”."
+                   + (f" The support of {label} can look up the reason with this number: {number[1]}." if number else ""),
         "unknown": f"{label} did not say whether the key works. Its answer: “{answer}”.",
     }[kind]
 
@@ -89,7 +102,7 @@ async def check(tool: str, key: str) -> tuple[str, str]:
 
 async def _ask(name: str, url: str, key: str) -> tuple[int, str]:
     headers = WHO | ({"x-goog-api-key": key} if name == "gemini" else {"Authorization": f"Bearer {key}"})
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers=headers) as session:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SECONDS), headers=headers) as session:
         if name not in BY_QUESTION:
             async with session.get(url) as r:
                 return r.status, await r.text()
@@ -98,12 +111,22 @@ async def _ask(name: str, url: str, key: str) -> tuple[int, str]:
             if r.status != 200:
                 return r.status, await r.text()
             models = [m["id"] for m in (await r.json())["data"] if not NOT_FOR_CODE.search(m["id"])]
-        # A small model answers fastest. One model may be switched off or closed to this account, so a second one is asked.
-        small = sorted(models, key=lambda m: not re.search(r"flash|lightning|lite|mini|small|nano|4b|8b", m, re.I))
-        status, text = 0, ""
-        for model in small[:2]:
+
+        async def say_hi(model: str) -> tuple[int, str]:
             async with session.post(f"{url}/chat/completions", json={"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]}) as r:
-                status, text = r.status, await r.text()
-            if status in (200, 401, 429):
-                break
-        return 200 if status == 429 else status, text       # a used-up quota belongs to a key that is accepted
+                return r.status, await r.text()
+        small = sorted(models, key=lambda m: not re.search(r"flash|lightning|lite|mini|small|nano|4b|8b", m, re.I))      # they answer fastest
+        calls, unclear = [asyncio.create_task(say_hi(m)) for m in small[:MODELS_ASKED]], []
+        try:
+            for call in asyncio.as_completed(calls, timeout=SECONDS):
+                try:
+                    status, text = await call
+                except aiohttp.ClientError:
+                    continue
+                if status == 401 or verdict(name, status, text) in ("good", "unpaid", "blocked"):
+                    return status, text
+                unclear.append((status, text))              # this model may only be switched off, or closed to this account
+        finally:
+            for call in calls:
+                call.cancel()
+        return unclear[0]                                   # all of them said no. A LookupError when none could be reached

@@ -16,12 +16,13 @@ from typing import Optional
 
 import aiohttp
 
-from core import key_check
+from core import chat, key_check
 from core.team import ROLES
 from db.connection import transaction
 
 REFRESH_SECONDS = 6 * 3600
 KEY_REFUSED = "The provider refused the key"
+UNPAID = "It wants a payment method before its models answer, so the team leaves it out"
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ class Provider:
     daily: int = 200             # free requests a day, only used to spread the work
     shared: bool = False         # the daily number counts for all models together
     daily_tokens: int = 0        # some also count the tokens of a day, for each model. 0 when nobody says so
-    base_url: str = ""           # set for providers that are reached through their OpenAI-compatible API
+    base_url: str = ""           # where its API is
     key: str = ""
     problem: str = ""            # why the provider cannot be used right now
     models: list[Model] = field(default_factory=list)
@@ -61,13 +62,15 @@ def _providers() -> list[Provider]:
     return [
         # Groq's free plan allows 8,000 tokens a minute, so one larger request can never succeed.
         Provider("groq", "Groq", ("FALLBACK_PM_KEY", "GROQ_API_KEY"), ("FALLBACK_PM_MODEL",),
-                 "https://console.groq.com/keys", request_limit=int(os.environ.get("GROQ_REQUEST_LIMIT", "8000")), daily=100, daily_tokens=200_000),
+                 "https://console.groq.com/keys", request_limit=int(os.environ.get("GROQ_REQUEST_LIMIT", "8000")), daily=100, daily_tokens=200_000,
+                 base_url="https://api.groq.com/openai/v1"),
         Provider("gemini", "Google Gemini", ("GEMINI_API_KEY",), ("GEMINI_PM_MODEL",),
-                 "https://aistudio.google.com/apikey"),
+                 "https://aistudio.google.com/apikey", base_url="https://generativelanguage.googleapis.com/v1beta"),
         Provider("openrouter", "OpenRouter", ("OPENROUTER_API_KEY",),
-                 ("OPENROUTER_PM_MODEL", "OPENROUTER_SENTINEL_MODEL"), "https://openrouter.ai/settings/keys", daily=50, shared=True),
+                 ("OPENROUTER_PM_MODEL", "OPENROUTER_SENTINEL_MODEL"), "https://openrouter.ai/settings/keys", daily=50, shared=True,
+                 base_url="https://openrouter.ai/api/v1"),
         Provider("mistral", "Mistral", ("MISTRAL_API_KEY",), ("MISTRAL_PM_MODEL",),
-                 "https://console.mistral.ai/api-keys", daily=500),
+                 "https://console.mistral.ai/api-keys", daily=500, base_url="https://api.mistral.ai/v1"),
         # For development and evaluation, not for production.
         Provider("nvidia", "NVIDIA", ("NVIDIA_API_KEY",), ("NVIDIA_PM_MODEL",), "https://build.nvidia.com",
                  base_url="https://integrate.api.nvidia.com/v1"),
@@ -190,25 +193,20 @@ class Router:
             return
         p.key = "local"
         context = int(os.environ.get("LOCAL_CONTEXT_TOKENS", "16384"))
-        base = re.sub(r"/v1/?$", "", url)
+        p.base_url = re.sub(r"/(v1/?)?$", "", url)
         try:
-            async with session.get(f"{base}/api/tags") as resp:
+            async with session.get(f"{p.base_url}/api/tags") as resp:
                 installed = [m["name"] for m in (await resp.json())["models"] if usable_local_model(m)]
         except Exception:
-            p.problem = f"Ollama does not answer at {base}."
+            p.problem = f"Ollama does not answer at {re.sub(r'//[^/@]*@', '//', p.base_url)}."       # there can be a password in the address
             return
         p.models = [Model(p.name, name, context) for name in installed]
         if not p.models:
             p.problem = "No model that can write code is installed. Run: ollama pull qwen2.5-coder:7b"
 
     async def _list_models(self, session, p: Provider) -> list[Model]:
-        url, headers = {
-            "groq": ("https://api.groq.com/openai/v1/models", {"Authorization": f"Bearer {p.key}"}),
-            "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {"x-goog-api-key": p.key}),
-            "openrouter": ("https://openrouter.ai/api/v1/models", {}),
-            "mistral": ("https://api.mistral.ai/v1/models", {"Authorization": f"Bearer {p.key}"}),
-        }.get(p.name) or (f"{p.base_url}/models", {"Authorization": f"Bearer {p.key}"})
-        async with session.get(url, headers=headers) as resp:
+        url = f"{p.base_url}/models{'?pageSize=200' if p.name == 'gemini' else ''}"
+        async with session.get(url, headers={} if p.name == "openrouter" else chat.sign(p.name, p.key)) as resp:      # OpenRouter's list is public
             if resp.status in (400, 401, 403):
                 text = await resp.text()
                 what = "it turns this server away before it looks at the key" if key_check.verdict(p.name, resp.status, text) == "blocked" else "the key was refused"
@@ -350,6 +348,8 @@ class Router:
         """Somebody had the key of a provider tested, see key_check.ask."""
         if kind == "wrong":
             self.rest(name, 3600, KEY_REFUSED)
+        elif kind == "unpaid":
+            self.rest(name, 24 * 3600, UNPAID)
         elif kind == "good":
             self._resting.pop(name, None)
 
@@ -373,7 +373,9 @@ class Router:
             self.rest(model.provider if whole_account else model.id, wait, "Rate limit reached")
         elif status == 401:
             self.rest(model.provider, 3600, KEY_REFUSED)
-        elif status in (402, 403):
+        elif status == 402 or key_check.PAYMENT.search(message):
+            self.rest(model.provider, 24 * 3600, UNPAID)        # the same for every model, so the others need not be asked
+        elif status == 403:
             self.rest(model.id, 3600, "The provider refused the request")
         elif status == 404:
             self.rest(model.id, 12 * 3600, "The model is not available")
@@ -420,7 +422,7 @@ class Router:
                     "passed": passed, "tried": tried, "rests_for": max(0, round(until - now)), "reason": reason if until > now else "",
                 })
             until, reason = self._resting.get(p.name, (0, ""))
-            problem = p.problem or (f"{KEY_REFUSED}." if reason == KEY_REFUSED and until > now else "")
+            problem = p.problem or (f"{reason}." if reason in (KEY_REFUSED, UNPAID) and until > now else "")
             result.append({"name": p.name, "label": p.label, "has_key": bool(p.key), "problem": problem, "signup": p.signup, "models": models})
         return result
 

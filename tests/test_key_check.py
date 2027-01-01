@@ -1,6 +1,8 @@
 """A key is tested before it is saved, and the page says what is wrong. The providers are played by a small server of our own."""
 import httpx
 import pytest
+import asyncio
+
 from aiohttp import web
 
 from core import key_check
@@ -8,27 +10,30 @@ from core.encryption import decrypt_key, encrypt_key
 from core.router import Router, router as model_router
 from db.connection import get_connection
 
-DOOR = "<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title><style>p { color: red }</style></head><body><p>Sorry, you have been&nbsp;blocked</p><script>x()</script></body></html>"
+DOOR = "<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title><style>p { color: red }</style></head><body><p>Sorry, you have been&nbsp;blocked</p><script>x()</script>{}</body></html>"
 GOOD = "good-key-with-a-usual-length-1234"
 
 
 @pytest.fixture
 async def provider(monkeypatch):
     """Accepts only the key GOOD. Lists its models to anybody, as some providers do."""
-    answer = {"status": 200, "door": False, "asked": []}
+    answer = {"status": 200, "door": False, "asked": [], "hangs": (), "models": ["big", "small-embed", "closed-mini", "quick-mini"], "text": None}
 
     async def handle(request):
         answer["asked"].append(request.headers["User-Agent"])
         if answer["door"]:
-            return web.Response(text=DOOR, status=403, content_type="text/html")
+            return web.Response(text=DOOR.replace("{}", answer["text"] or ""), status=403, content_type="text/html")
         if request.path == "/open/models":
-            return web.json_response({"data": [{"id": "big"}, {"id": "small-embed"}, {"id": "closed-mini"}, {"id": "quick-mini"}]})
+            return web.json_response({"data": [{"id": m} for m in answer["models"]]})
         key = request.headers.get("x-goog-api-key") or request.headers.get("Authorization", "").removeprefix("Bearer ")
         if key != GOOD:
             return web.json_response({"error": {"message": f"Invalid key {key}"}}, status=400 if "x-goog-api-key" in request.headers else 401)
-        if request.method == "POST" and (await request.json())["model"] == "closed-mini":
+        model = (await request.json())["model"] if request.method == "POST" else ""
+        if model in answer["hangs"]:
+            await asyncio.sleep(2)
+        if model == "closed-mini":
             return web.json_response({"detail": "Not for this account"}, status=403)
-        return web.json_response({}, status=answer["status"])
+        return web.json_response({"error": {"message": answer["text"]}} if answer["text"] else {}, status=answer["status"])
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", handle)
     runner = web.AppRunner(app)
@@ -77,6 +82,32 @@ async def test_a_server_that_is_turned_away_says_nothing_about_the_key(provider,
     assert "“403 Attention Required! | Cloudflare Sorry, you have been blocked”" in said, "only the words of the page"
 
 
+async def test_a_model_that_hangs_does_not_hide_the_answer(provider, monkeypatch):
+    """NVIDIA and SambaNova: only a question to a model shows whether a key works, and free models are often busy."""
+    monkeypatch.setattr(key_check, "SECONDS", 1)
+    provider["hangs"] = ("quick-mini", "closed-mini")
+    assert await key_check.ask("nvidia", GOOD) == ("good", "NVIDIA accepted the key.")
+    provider["hangs"] = ("quick-mini", "big")
+    kind, said = await key_check.ask("nvidia", GOOD)
+    assert kind == "unknown" and "did not answer within 1 seconds" in said and "this one is probably fine" in said, "one model is closed, and the others think about it"
+    assert (await key_check.ask("nvidia", "wrong"))[0] == "wrong"
+    provider["models"] = ["closed-mini"]
+    assert (await key_check.ask("nvidia", GOOD))[0] == "wrong", "every model that could be asked refuses it"
+
+
+@pytest.mark.parametrize("status", [402, 403])
+async def test_a_key_that_first_wants_money_is_said_and_left_out(provider, status):
+    provider["status"], provider["text"] = status, "A payment method is required. Add one at https://example.com/billing to continue."
+    kind, said = await key_check.ask("sambanova", GOOD)
+    assert kind == "unpaid" and "knows the key" in said and "You do not have to" in said and f"“{status} A payment method is required" in said
+    assert (await key_check.check("sambanova", GOOD))[0] == GOOD
+
+
+async def test_support_gets_a_number_to_look_up(provider):
+    provider["door"], provider["text"] = True, "Cloudflare Ray ID: <strong class='x'>9a1b2c3d4e5f6071</strong>"
+    assert (await key_check.ask("mistral", GOOD))[1].endswith("can look up the reason with this number: 9a1b2c3d4e5f6071.")
+
+
 async def test_a_used_up_quota_is_no_wrong_key_and_an_outage_is_said(provider, monkeypatch):
     provider["status"] = 429
     assert "accepted" in (await key_check.check("nvidia", GOOD))[1]
@@ -113,7 +144,7 @@ async def test_the_page_shows_only_the_end_of_a_key(provider, page):
 
 
 async def test_a_saved_key_can_be_tested_again(provider, page):
-    from core.router import KEY_REFUSED, Model, Provider
+    from core.router import KEY_REFUSED, UNPAID, Model, Provider
     mistral = Provider("mistral", "Mistral", (), (), "", key=GOOD, models=[Model("mistral", "devstral")])
     model_router.providers["mistral"] = mistral
 
@@ -126,7 +157,9 @@ async def test_a_saved_key_can_be_tested_again(provider, page):
     assert model_router.is_resting(mistral.models[0]), "the team does not try it in vain"
     provider["door"] = True
     assert (await test())[0] == "blocked"
-    mistral.key, provider["door"] = GOOD, False
+    provider["door"], mistral.key, provider["status"] = False, GOOD, 402
+    assert await test() == ("unpaid", f"{UNPAID}.") and model_router.is_resting(mistral.models[0])
+    provider["status"] = 200
     assert await test() == ("good", "") and not model_router.is_resting(mistral.models[0])
     for name in ("GitHub PAT", "groq", "cursor"):
         assert (await test(name))[0] == 404
