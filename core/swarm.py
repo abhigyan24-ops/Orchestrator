@@ -4,6 +4,7 @@ The models only ever propose text. This file decides what happens with it, and e
 repository is enforced here or in edits.py, not in a prompt.
 """
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -15,12 +16,12 @@ from dataclasses import dataclass
 from typing import Optional
 from weakref import WeakValueDictionary
 
-from core import agents, context_manager, conventions, events, examiner, issues, pm_llm, progress, settings, team
+from core import agents, context_manager, conventions, events, evidence, examiner, issues, pm_llm, progress, settings, team
 from core.edits import LOOK_PROMPT, WORKER_PROMPT, EditError, apply_changes, make_diff, parse_changes, parse_looks, read_text, write_files
 from core.git_agent import Checks, Conflict, GitAgent, GitHubError, MergeRefused, Moved, NothingChanged, PushedMeanwhile, Unreachable, slugify
 from core.models import Task, TaskStatus
 from core.pm_llm import NoModelAvailable, Reply, call_llm, current_task, parse_json_reply
-from core.qa_runner import failed_tests, check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
+from core.qa_runner import PROVES_NOTHING, failed_tests, check_default_branch, inspect_test_content, is_test_file, run_checks, verify_and_run_task_tests
 from core.repo_map import RepoMap, excerpt, share
 from core.router import Model, router
 from core.sentinel import review_change, send_sentinel_alert
@@ -137,6 +138,8 @@ class Run:
         self.tools: list[str] = []
         self.waits = 0
         self.checks: dict = {}                          # what the examiner wrote, and which of it turned out to be wrong
+        self.failed: set[str] = set()                   # versions that failed their tests, so that nobody has the same one tested again
+        self.seen: dict = {}                            # what was checked of the version in the folder, for the pull request
         self.on_github = ""                             # the commit of the pull request that this run started from
         self.keep = False                               # that commit passed everything, so only something better may replace it
 
@@ -351,6 +354,10 @@ class Run:
     def tidy(self, texts: dict[str, Optional[str]]) -> None:
         conventions.tidy(self.folder, self.text, self.before, texts)
 
+    def version(self) -> str:
+        """The changed files without their spaces, to recognise a version that was there before."""
+        return json.dumps({p: text if text is None else "".join(text.split()) for p, text in sorted(self.after.items())})
+
     def own_tests(self) -> str:
         """The tests that came with the change. Nobody has checked them, and the older ones hold."""
         new = [p for p, text in self.after.items() if text is not None and self.before.get(p) is None and is_test_file(p)]
@@ -432,6 +439,10 @@ class Run:
         gone = [p for p, text in self.after.items() if text is None and is_test_file(p)]
         if gone:
             reasons.append(f"it deletes tests: {', '.join(gone)}")
+        if off := evidence.switched_off(self.before, self.after):
+            reasons.append(f"it skips tests in {', '.join(off)}")
+        if less := evidence.fewer_checks(self.before, self.after):
+            reasons.append(f"older tests check less than before in {', '.join(less)}")
         if self.requests:
             reasons.append("you asked for a change and should see the result")
         if self.stranger:
@@ -458,6 +469,7 @@ class Run:
             body=f"Written by the Orchestrator swarm{by}. {note}\n\n**Task**\n{t.brief or t.description or t.title}"
                  + (f"\n\n**Acceptance criteria**\n{t.acceptance_criteria}" if t.acceptance_criteria else "")
                  + (f"\n\n**Asked for later**\n{chr(10).join(f'- {r}' for r in self.requests)}" if self.requests else "")
+                 + (f"\n\n{evidence.report(self.seen, self.checks, self.attempt, self.before, self.after)}" if self.seen else "")
                  + (f"\n\n{self.issue}" if self.issue else ""),
         )
         if changed:
@@ -613,6 +625,8 @@ async def _write(run: Run) -> bool:
             raise EditError(f"This task is about documentation only. Do not change {', '.join(code)}.")
         written = apply_changes(folder, changes, run.shown, run.before, run.partly, run.tidy)
         run.after |= written
+        if run.version() in run.failed:
+            raise EditError("With this, the files are exactly the same as in a version that failed its tests before. Solve it in another way.")
     except ValueError as e:
         run.slip = str(e)
         # Show the files it wanted to change, so the next attempt does not have to guess what is in them.
@@ -669,14 +683,22 @@ async def _judge(run: Run) -> bool:
     """Test and review exactly what is committed, then deliver it. True when the run is over, False when something has to be repaired."""
     more = run.attempt < MAX_ATTEMPTS
     diff, writer = make_diff(run.before, run.after), run.writer
-    passed, output = await verify_and_run_task_tests(run.folder, run.after)
+    passed, output = await verify_and_run_task_tests(run.folder, run.after, run.before)
     await run.step("tests", f"Tests {'passed' if passed else 'failed'}", output)
-    run.failing = not passed
+    run.failing, run.seen = not passed, {"tests": (passed, output), "idle": output.endswith(PROVES_NOTHING)}
     if not passed:
         await run.rejected("tests_failed")
+        run.failed.add(run.version())
         run.feedback = f"The tests failed:\n{output[-min(6000, run.budget // 4):]}"
         if more:
             run.feedback += await _question_own_tests(run, output) or await _analyse(run, diff)
+        return False
+
+    if more and (off := evidence.switched_off(run.before, run.after)):
+        await run.step("problem", "The change skips tests, so the team has to repair it", "\n".join(off))
+        run.feedback, run.failing = (f"The tests pass, but the change skips tests in {', '.join(off)}. A skipped test shows nothing. "
+                                     "Let every test run, and correct the code or the expected value, whichever the task says is wrong."), True
+        await run.rejected("rejected")
         return False
 
     if EXAMINER and (problem := await _examine(run)):
@@ -684,18 +706,26 @@ async def _judge(run: Run) -> bool:
         await run.rejected("rejected")
         return False
 
+    run.seen["examined"] = EXAMINER
+
     # Review by another family of models. A diff hides what is just outside of it, such as an import. Small files are shown in full as well.
     whole = "\n\n".join(f"=== {p} ===\n{text}" for p, text in run.after.items() if text is not None)
     change = f"{diff}\n\nThe changed files as they are now:\n{whole}" if len(diff) + len(whole) <= 12_000 else diff
+    if quiet := evidence.swallowed_errors(run.before, run.after):
+        change += (f"\n\nA program noticed that this change catches every error and ignores it, in {', '.join(quiet)}. "
+                   "That can hide a mistake. It is fine when the task asks for it or nothing can be done about the error.")
     approved, review, reviewer = None, "The change is too long for a review by the available models.", ""
     if len(change) <= run.budget:
         approved, review, reviewer, proof = await _review(run, change, "reviewer")
         if approved is False and proof:
             approved, review, reviewer = await _prove(run, change, review, reviewer, proof)
     await run.step("review", {True: f"Code reviewer ({reviewer}) approved", False: f"Code reviewer ({reviewer}) rejected it", None: "Not reviewed"}[approved], review)
+    said = {True: "approved", False: "**rejected**"}
+    run.seen["review"] = f"{said[approved]} ({reviewer})" if approved is not None else ""
     if approved and SENSITIVE.search("\n".join(line for line in diff.splitlines() if line.startswith("+"))):
         safe, note, by, _ = await _review(run, change, "security")
         await run.step("review", {True: f"Security reviewer ({by}) approved", False: f"Security reviewer ({by}) rejected it", None: "No security review"}[safe], note)
+        run.seen["security"] = f"{said[safe]} ({by})" if safe is not None else "**nobody did it**"
         if safe is not True:
             approved, review = safe, note
     if approved is False:
@@ -876,7 +906,8 @@ async def _deliver(run: Run, approved: Optional[bool], review: str, output: str)
     more, ask = run.attempt < MAX_ATTEMPTS, run.human_reasons()
     if run.checks.get("doubt"):
         ask.append("most of the independent checks fail, although a colleague thinks that the checks are wrong")
-    elif not run.checks.get("passed") and examiner.language_of(p for p, text in run.after.items() if text is not None) and not any(is_test_file(p) for p in run.after):
+    elif not run.checks.get("passed") and examiner.language_of(p for p, text in run.after.items() if text is not None) and \
+            (run.seen.get("idle") or not any(is_test_file(p) for p in run.after)):
         ask.append("nothing tests what it does")
     if approved is None:
         ask.append(f"no second model reviewed it ({review})")
@@ -908,6 +939,7 @@ async def _deliver(run: Run, approved: Optional[bool], review: str, output: str)
                 raise run.nothing_left()
             passed, output = await verify_and_run_task_tests(run.folder, run.after)
             await run.step("tests", f"Tests {'passed' if passed else 'failed'} on top of newer changes", output)
+            run.seen["tests"] = (passed, output)
             if not passed:
                 if more:
                     run.feedback = f"The default branch changed in the meantime, and together with that the tests fail:\n{output[-min(6000, run.budget // 4):]}"
@@ -965,6 +997,7 @@ async def _write_again_on_newer_code(run: Run, reason: str) -> None:
     await run.git.create_branch(run.branch)
     run.files = list(dict.fromkeys([*run.after, *run.files]))
     run.before, run.after, run.usable, run.judged = {}, {}, False, True
+    run.failed.clear()                 # on newer code the same lines can work
     await run.describe()
     run.feedback = ("Somebody changed the same lines on the default branch in the meantime. The files are the newest ones now, without this change. "
                     f"Make the change again, so that both work together. This was it:\n{diff[:max(4000, run.budget // 3)]}")

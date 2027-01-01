@@ -101,13 +101,19 @@ There are up to 4 attempts (`SWARM_MAX_ATTEMPTS`), and each new attempt goes to 
 
 **What needs no model.** Some mistakes repeat, and a program sees them at once ([core/conventions.py](../core/conventions.py)). A JavaScript test that uses `describe` without loading it gets the missing line. A repair that would turn a file with `module.exports` into an ES module is refused, unless the task is about that, because everything that uses the file would break while its own test passes. And up to 2 answers that nobody can read do not count as attempts.
 
+**Shortcuts.** A change can pass its tests because a test was switched off. A program looks for that as well ([core/evidence.py](../core/evidence.py)). Newly skipped tests go back to the bug fixer, and when they stay, a person decides. The reviewer is told when the change catches every error and ignores it. And a version that is the same as one that failed its tests before is refused, so that it does not use up another test run.
+
+**Tests that prove nothing.** When everything passes, the new tests also run on the code from before the change. If they pass there too, they do not show that the change works. Then they do not count as tests of it.
+
+**What the pull request says.** It lists the tests, the independent checks, the reviews and how many versions were written. Below that, under "Look at this yourself", stands what nobody checked.
+
 A person decides in these cases, even if everything passed:
 
 - automatic merging is switched off
-- nothing tests what the change does: it has no test, and no independent check passed
+- nothing tests what the change does: it has no test, or only tests that also pass without it, and no independent check passed
 - most of the independent checks fail, although the arbiter thinks that the checks are wrong
 - no second model family was available for the review, also after waiting for one
-- the change deletes a test file or touches `.github`
+- the change deletes a test file, skips tests, makes an older test file check less, or touches `.github`
 - the change is too long for the reviewer to see all of it
 - somebody asked for a change, and should see the result
 - the plan began with an issue by somebody who cannot write to the repository

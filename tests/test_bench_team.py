@@ -15,7 +15,7 @@ from db.connection import get_connection
 
 TASK = next(t for t in board.all_tasks() if t.name == "02-cart")
 SAFE = {k: getattr(TASK, k) for k in ("name", "title", "level", "text", "start")}
-ANSWER = "\n".join(f"```python {name}\n{text}```" for name, text in TASK.solution.items()) + "\n```python tests/test_more.py\nfrom shop.cart import Cart\n\n\ndef test_empty():\n    assert Cart().total() == 0\n```"
+ANSWER = "\n".join(f"```python {name}\n{text}```" for name, text in TASK.solution.items()) + "\n```python tests/test_more.py\nfrom shop.cart import Cart\n\n\ndef test_empty():\n    cart = Cart()\n    cart.add(\"pen\", 2)\n    cart.remove(\"pen\")\n    assert cart.total() == 0\n```"
 
 
 @pytest.fixture

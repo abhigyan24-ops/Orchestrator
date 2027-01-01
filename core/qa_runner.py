@@ -290,13 +290,13 @@ def node_problem(output: str, all_files: bool = True) -> str:
     return "No test ran." if all_files and re.search(r"^(?:#|ℹ) tests 0$", output, re.M) else ""
 
 
-def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
+def run_test_suite(workspace_dir: str, only: Optional[List[str]] = None) -> Tuple[bool, str]:
     """
     Locates and executes all appropriate tests in the workspace.
     Enforces the zero-tolerance policy: ANY failure blocks the merge.
     Returns (passed: bool, output: str).
     """
-    test_files = find_test_files_in_dir(workspace_dir)
+    test_files = find_test_files_in_dir(workspace_dir) if only is None else only
     
     if not test_files:
         return False, "FAILED: No test files found in workspace."
@@ -374,7 +374,28 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
     return True, f"ALL TESTS PASSED (Zero failures across {len(test_files)} test files):\n\n{full_output}"
 
 
-def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]]) -> Tuple[bool, str]:
+PROVES_NOTHING = "The new tests also pass without the change, so they do not show that it works."
+
+
+def _passes_without(copy: str, before: Dict[str, Optional[str]], after: Dict[str, Optional[str]]) -> bool:
+    """Do the tests of a change also pass on the code from before it? The copy is not needed any more after this."""
+    tests = [p for p, text in after.items() if text is not None and is_test_file(p) and text != before.get(p)]
+    code = [p for p in after if not is_test_file(p)]
+    if not tests or not any(p.lower().endswith((".py", ".js", ".mjs", ".cjs")) for p in code):
+        return False
+    for path in code:
+        full = os.path.join(copy, *path.split("/"))
+        if before.get(path) is None:
+            if os.path.exists(full):
+                os.remove(full)
+        else:
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8", newline="") as f:
+                f.write(before[path])
+    return run_test_suite(copy, tests)[0]
+
+
+def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
     """Run the tests in a copy without .git, so generated code cannot change what gets committed next."""
     with tempfile.TemporaryDirectory(prefix="orchestrator_qa_", ignore_cleanup_errors=True) as tmp:
         copy = os.path.join(tmp, "repo")
@@ -396,7 +417,10 @@ def _run_in_copy(workspace_dir: str, files_written: Optional[Dict[str, Optional[
                     return False, f"FAILED: {name}: {reason}"
             if not written_tests and not find_test_files_in_dir(copy):
                 synthesize_smoke_test_if_missing(copy, files_written)
-        return run_test_suite(copy)
+        passed, output = run_test_suite(copy)
+        if passed and before is not None and _passes_without(copy, before, files_written):
+            output += f"\n\n{PROVES_NOTHING}"
+        return passed, output
 
 
 # Waiting for models takes the most time, and several tasks can do that at once. Installing and testing takes turns: a free server
@@ -405,19 +429,21 @@ _turn = threading.Lock()
 _healthy: deque[str] = deque(maxlen=50)      # commits whose tests passed
 
 
-def _in_turn(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], commit: str = "") -> Tuple[bool, str]:
+def _in_turn(workspace_dir: str, files_written: Optional[Dict[str, Optional[str]]], commit: str = "",
+             before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
     with _turn:                              # the time limits begin after this
         if commit in _healthy:
             return True, "The tests of this commit passed before."
-        passed, output = _run_in_copy(workspace_dir, files_written)
+        passed, output = _run_in_copy(workspace_dir, files_written, before)
         if passed and commit:
             _healthy.append(commit)
         return passed, output
 
 
-async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str]) -> Tuple[bool, str]:
-    """Check the tests that a task wrote, then run the whole suite against its branch."""
-    return await asyncio.to_thread(_in_turn, workspace_dir, files_written)
+async def verify_and_run_task_tests(workspace_dir: str, files_written: Dict[str, str], before: Optional[Dict[str, Optional[str]]] = None) -> Tuple[bool, str]:
+    """Check the tests that a task wrote, then run the whole suite against its branch. With the texts from `before`, it also looks
+    whether the new tests notice when the change is missing."""
+    return await asyncio.to_thread(_in_turn, workspace_dir, files_written, "", before)
 
 
 def failed_tests(output: str) -> List[str]:
