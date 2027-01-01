@@ -40,6 +40,9 @@ def with_runner_names(path: str, text: str, package: dict) -> str:
     """The test file with a line that loads what it uses of Node's test runner, when it forgot that."""
     if _has_test_script(package):
         return text                  # mocha, jest and others give these names to every test
+    for jest, node in (("beforeAll", "before"), ("afterAll", "after")):       # the names of Jest for the same
+        if "node:test" in text or not re.search(rf"\b(?:import|const|let|var|function)\b[\w\s{{}},:*]*\b{jest}\b", text):
+            text = re.sub(rf"(?<![\w.$]){jest}\b", node, text)
     used = [n for n in RUNNER_NAMES if re.search(rf"^[ \t]*{n}(?:\.\w+)?\(", text, re.M)
             and not re.search(rf"\b(?:import|const|let|var|function)\b[\w\s{{}},:*]*\b{n}\b", text)]
     if not used:

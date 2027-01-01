@@ -156,3 +156,11 @@ def test_converted_checks_still_judge(tmp_path, answer, passes):
     done = subprocess.run(["node", "--test", "a.test.js"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert (done.returncode == 0) is passes, done.stdout
     assert "is not defined" not in done.stdout and "Cannot find" not in done.stdout
+
+
+def test_names_of_jest_become_those_of_node():
+    text = "const { describe, it } = require('node:test');\ndescribe('a', () => {\n  beforeAll(() => {});\n  afterAll(() => {});\n  it('b', () => {});\n});\n"
+    fixed = with_runner_names("a.test.js", text, {})
+    assert "const { before, after } = require('node:test');\n" in fixed and "All(" not in fixed
+    own = "const { beforeAll } = require('./helpers');\nbeforeAll(() => {});\n"
+    assert with_runner_names("a.test.js", own, {}) == own

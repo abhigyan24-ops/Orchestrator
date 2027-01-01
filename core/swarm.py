@@ -741,6 +741,8 @@ async def _examine(run: Run) -> str:
         project = "\n\n".join(f"=== {p} ===\n{old[p]}" for p, size in given.items() if size == len(old[p]))
         written = await examiner.write_checks(run.text, project or "(no files)", language, run.writer.model.family)
         run.checks = {"code": written[0], "by": written[1], "wrong": []} if written else {"code": ""}
+        if not written:
+            await run.step("tests", "No independent checks: nobody could write any for this task")
         await run.save()
     code = run.checks["code"]
     if not code:

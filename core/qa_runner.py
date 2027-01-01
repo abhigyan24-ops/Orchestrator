@@ -282,6 +282,14 @@ def execute_test_command(cmd: List[str], cwd: str, timeout: Optional[int] = None
     return code, (output.text() + problem).strip()
 
 
+def node_problem(output: str, all_files: bool = True) -> str:
+    """Why a run of Node's test runner that ended well did not go well. A group that breaks before its first test, for example because
+    of a name that does not exist, is reported as failed, and Node still ends with 0. Nothing was tested then."""
+    if re.search(r"^[ \t]*not ok \d+(?!.*# (?:TODO|SKIP)\b)", output, re.M | re.I) or re.search(r"^✖ failing tests:", output, re.M):
+        return "Node reports a failure, although it ended without an error code."
+    return "No test ran." if all_files and re.search(r"^(?:#|ℹ) tests 0$", output, re.M) else ""
+
+
 def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
     """
     Locates and executes all appropriate tests in the workspace.
@@ -327,7 +335,10 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
                 code, out = execute_test_command(["npm", "test"], cwd=workspace_dir)
                 ran_npm = ran_any = True
                 all_outputs.append(f"=== npm test ===\n{out}")
-                if code != 0:
+                problem = node_problem(out, all_files=False) if code == 0 else ""      # a script may run tests of several kinds
+                if problem:
+                    all_outputs.append(problem)
+                if code != 0 or problem:
                     has_failures = True
         except Exception as e:
             all_outputs.append(f"npm test check error: {e}")
@@ -336,10 +347,11 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
     # 2. Run JavaScript tests directly when the project has no test script of its own
     if not ran_npm:
         for tf in (tf for tf in test_files if tf.endswith((".js", ".mjs", ".cjs"))):
-            code, out = execute_test_command(["node", "--test", tf], cwd=workspace_dir)
-            all_outputs.append(f"=== node --test {tf} ===\n{out}")
+            code, out = execute_test_command(["node", "--test", "--test-reporter=tap", tf], cwd=workspace_dir)
+            problem = node_problem(out) if code == 0 else ""
+            all_outputs.append(f"=== node --test {tf} ===\n{out}" + (f"\n{problem}" if problem else ""))
             ran_any = True
-            if code != 0:
+            if code != 0 or problem:
                 has_failures = True
 
     # 3. Run Python tests. pytest also runs unittest classes, and it fails when it finds no test.
@@ -357,7 +369,7 @@ def run_test_suite(workspace_dir: str) -> Tuple[bool, str]:
     full_output = "\n\n".join(all_outputs)
     
     if has_failures:
-        return False, f"TEST EXECUTION FAILED (One or more test suites failed with non-zero exit code):\n\n{full_output}"
+        return False, f"TEST EXECUTION FAILED (One or more test suites failed):\n\n{full_output}"
 
     return True, f"ALL TESTS PASSED (Zero failures across {len(test_files)} test files):\n\n{full_output}"
 
@@ -427,7 +439,8 @@ def _run_one(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[
         command = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", path] if path.endswith(".py") else \
             ["node", "--test", "--test-reporter=tap", path]
         exit_code, output = execute_test_command(command, cwd=copy)
-    return exit_code == 0, output, failed_tests(output)
+    passed = exit_code == 0 and not (path.endswith((".js", ".mjs", ".cjs")) and node_problem(output))
+    return passed, output, failed_tests(output)
 
 
 async def run_checks(workspace_dir: str, path: str, code: str) -> Tuple[bool, str, List[str]]:
