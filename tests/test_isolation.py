@@ -137,7 +137,7 @@ def test_a_test_can_work_as_usual(repo):
     needs_the_lock()
     seen = inside(repo, """
         pathlib.Path("made").write_text("x")
-        os.rename("made", "moved") or os.listdir(".")
+        os.rename("made", "moved") or sorted(os.listdir("."))
         tempfile.mkstemp()[0] > 0
         shutil.move(tempfile.mkstemp()[1], "from_temp")[-9:]
         subprocess.run(["sh", "-c", "echo hello > /dev/null; ls /usr | grep -c bin"], capture_output=True, text=True).stdout.strip() > "0"

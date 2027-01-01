@@ -34,13 +34,15 @@ def clean(key: str) -> str:
 
 
 def words(status: int, text: str, key: str = "") -> str:
-    """What a provider answered, in one short line and without the key. Of a web page only its words are left."""
+    """What a provider answered, in one short line and without the key. Of a web page only its title is left, or its words when it has none."""
     try:
         found = json.loads(text)
         while isinstance(found, (dict, list)):
             found = (found or [""])[0] if isinstance(found, list) else next((found[k] for k in ("message", "detail", "error", "title", "msg") if found.get(k)), "")
     except ValueError:
-        found = html.unescape(re.sub(r"<(script|style)\b.*?</\1\s*>|<[^>]*>", " ", text, flags=re.S | re.I))
+        text = text[:10_000]                                       # the search would take minutes in a huge page
+        title = re.search(r"<title[^>]*>([^<]*[^<\s])", text, re.I)
+        found = html.unescape(title[1] if title else re.sub(r"<(script|style)\b.*?</\1\s*>|<[^>]*>", " ", text, flags=re.S | re.I))
     found = " ".join(str(found).split())
     return f"{status} {found.replace(key, '…') if key else found}".strip()[:160]
 

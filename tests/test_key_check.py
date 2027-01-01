@@ -79,7 +79,7 @@ async def test_a_server_that_is_turned_away_says_nothing_about_the_key(provider,
     provider["door"] = True
     key, said = await key_check.check(name, GOOD)
     assert key == GOOD and said.startswith("The key is saved.") and "turns this server away before it looks at the key" in said
-    assert "“403 Attention Required! | Cloudflare Sorry, you have been blocked”" in said, "only the words of the page"
+    assert "“403 Attention Required! | Cloudflare”" in said, "only the title of the page"
 
 
 async def test_a_model_that_hangs_does_not_hide_the_answer(provider, monkeypatch):
@@ -122,7 +122,8 @@ async def test_a_used_up_quota_is_no_wrong_key_and_an_outage_is_said(provider, m
 
 @pytest.mark.parametrize("text,line", [
     ('{"detail": [{"loc": ["x"], "msg": "Field required"}]}', "403 Field required"), ('{"detail": []}', "403"), ("error code: 1020", "403 error code: 1020"),
-    ("", "403"), ('{"message": "No SECRET here"}', "403 No … here"), ('"x"', "403 x"), ("<b>" * 9 + "a" * 999, "403 " + "a" * 156)])
+    ("", "403"), ('{"message": "No SECRET here"}', "403 No … here"), ('"x"', "403 x"), ("<b>" * 9 + "a" * 999, "403 " + "a" * 156),
+    ("<title>\n 502 &amp; no SECRET </title><p>nginx</p>", "403 502 & no …"), ("<title></title><style>x</style><h1>Bad</h1> <p>gateway</p>", "403 Bad gateway")])
 def test_an_answer_becomes_one_short_line(text, line):
     assert key_check.words(403, text, "SECRET") == line
 

@@ -300,7 +300,8 @@ pre { margin: .6rem 0; padding: .85rem 1rem; max-height: 30rem; overflow: auto; 
 .chain li { padding: .15rem .6rem; background: var(--hover); border-radius: 6px; font-size: .875rem; overflow-wrap: anywhere; }
 .chain li:first-child { background: var(--accent-tint); }
 .key { display: flex; align-items: center; gap: .75rem; }
-.key button { min-height: 1.9rem; padding: .1rem .65rem; font-size: .8125rem; }
+.key button { flex: none; min-height: 1.9rem; padding: .1rem .65rem; font-size: .8125rem; }
+.key button, .whole { white-space: nowrap; }
 .warning { max-width: 72ch; margin-bottom: 1rem; padding: .75rem 1rem; background: var(--need-tint); color: var(--need); border-radius: 10px; }
 #form .warning { margin: 1rem 0; }
 .provider { margin: 1.5rem 0; }

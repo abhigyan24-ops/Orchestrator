@@ -776,7 +776,7 @@ async function drawKeys() {
     const [{ providers }, keys, { runners, easy }] = await Promise.all([api('/models'), api('/credentials'), api('/runners')]);
     const names = new Set(providers.map(p => p.name)), isGitHub = k => /github/i.test(k.tool_name);
     const github = keys.filter(isGitHub), other = keys.filter(k => !names.has(k.tool_name) && !isGitHub(k));
-    const named = k => h('p', { class: 'key' }, `${k.account_label}${k.ends ? `, ends in ${k.ends}` : ''}`, remove(k));
+    const named = k => h('p', { class: 'key' }, h('span', {}, k.account_label, k.ends && [', ends in ', h('span', { class: 'whole' }, k.ends)]), remove(k));
     const test = (name, label) => h('button', { 'aria-label': `Test the key for ${label}`, onclick: run(async () => {
         const { kind, message } = await post('/credentials/test', { tool_name: name });
         toast(message, kind !== 'good');
